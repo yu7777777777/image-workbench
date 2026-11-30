@@ -276,11 +276,19 @@ async function parseImagesApiResponse(payload: ImageApiResponse, mime: string, s
   const actualParams = mergeActualParams(
     pickActualParams(payload),
   )
+  const failedRequests = Array.isArray(payload.failed_requests)
+    ? payload.failed_requests.flatMap((failure) =>
+        Number.isInteger(failure?.index) && failure.index > 0 && typeof failure.message === 'string'
+          ? [{ requestIndex: failure.index - 1, error: failure.message }]
+          : [],
+      )
+    : []
   return {
     images,
     actualParams,
     actualParamsList: images.map(() => actualParams),
     revisedPrompts,
+    ...(failedRequests.length ? { failedRequests } : {}),
     ...(rawImageUrls.length ? { rawImageUrls } : {}),
   }
 }
@@ -305,7 +313,9 @@ async function parseImagesApiStreamResponse(
   signal?: AbortSignal,
 ): Promise<CallApiResult> {
   const completedItems: ImageResponseItem[] = []
-  let resultPayload: ImageApiResponse | null = null
+  const nativeItems: ImageResponseItem[] = []
+  const failures: NonNullable<ImageApiResponse['failed_requests']> = []
+  const nativeResponse: { payload?: ImageApiResponse } = {}
 
   await readJsonServerSentEvents(response, (event) => {
     const type = getStringValue(event, 'type')
@@ -322,7 +332,16 @@ async function parseImagesApiStreamResponse(
     }
 
     if (object === 'image.generation.result' || object === 'image.edit.result') {
-      resultPayload = normalizeImageApiPayload(event)
+      const payload = normalizeImageApiPayload(event)
+      nativeResponse.payload = payload
+      if (Array.isArray(payload.data)) nativeItems.push(...payload.data)
+      return
+    }
+
+    if (object === 'image.generation.failed') {
+      const index = getNumberValue(event, 'index')
+      const message = getStringValue(event, 'message')
+      if (index != null && message) failures.push({ index, message })
       return
     }
 
@@ -335,8 +354,13 @@ async function parseImagesApiStreamResponse(
     getEventErrorMessage: getStreamEventErrorMessage,
   })
 
+  const resultPayload = nativeResponse.payload
   if (resultPayload) {
-    return parseImagesApiResponse(resultPayload, mime)
+    return parseImagesApiResponse({
+      ...resultPayload,
+      data: nativeItems,
+      failed_requests: failures.length ? failures : resultPayload.failed_requests,
+    }, mime, signal)
   }
 
   if (!completedItems.length) {

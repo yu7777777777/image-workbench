@@ -9,6 +9,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from threading import Lock
 from typing import Any
 from uuid import uuid4
 
@@ -17,7 +18,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from services.config import DATA_DIR
-from services.protocol.error_response import anthropic_error_response, openai_error_response
+from services.protocol.error_response import anthropic_error_response, openai_error_response, public_upstream_error_message
 from utils.helper import anthropic_sse_stream, sse_json_stream
 
 LOG_TYPE_CALL = "call"
@@ -26,6 +27,7 @@ INTERNAL_RESPONSE_KEYS = {"_account_email", "_conversation_id"}
 
 # 日志展示时间统一按北京时间输出，不依赖容器/系统时区（容器默认 UTC）。
 _LOCAL_TZ = timezone(timedelta(hours=8))
+_LOCAL_TIME_FIELD = "_time_is_local"
 
 
 def _local_time(ts: float | None = None) -> datetime:
@@ -51,6 +53,7 @@ def _shift_to_local(value: object) -> str:
 class LogService:
     def __init__(self, path: Path):
         self.path = path
+        self._write_lock = Lock()
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
     @staticmethod
@@ -66,6 +69,7 @@ class LogService:
         if not isinstance(item, dict):
             return None
         parsed = dict(item)
+        parsed.pop(_LOCAL_TIME_FIELD, None)
         parsed["id"] = str(parsed.get("id") or self._legacy_id(raw_line, line_number))
         return parsed
 
@@ -89,11 +93,12 @@ class LogService:
         item = {
             "id": uuid4().hex,
             "time": _now_str(),
+            _LOCAL_TIME_FIELD: True,
             "type": type,
             "summary": summary,
             "detail": detail or data,
         }
-        with self.path.open("a", encoding="utf-8") as file:
+        with self._write_lock, self.path.open("a", encoding="utf-8") as file:
             file.write(self._serialize_item(item) + "\n")
 
     def _line_count(self) -> int:
@@ -139,7 +144,8 @@ class LogService:
                     except json.JSONDecodeError:
                         target.write(clean_line + "\n")
                         continue
-                    if isinstance(item, dict):
+                    if isinstance(item, dict) and not item.get(_LOCAL_TIME_FIELD):
+                        item[_LOCAL_TIME_FIELD] = True
                         item["time"] = _shift_to_local(item.get("time"))
                         detail = item.get("detail")
                         if isinstance(detail, dict):
@@ -154,7 +160,8 @@ class LogService:
                 temp_path.unlink(missing_ok=True)
 
     def list(self, type: str = "", start_date: str = "", end_date: str = "", limit: int = 200) -> list[dict[str, Any]]:
-        self._migrate_timezone()
+        with self._write_lock:
+            self._migrate_timezone()
         if not self.path.exists():
             return []
         items: list[dict[str, Any]] = []
@@ -310,7 +317,7 @@ def _image_error_response(exc: Exception) -> JSONResponse:
 
 
 def _protocol_error_response(exc: Exception, status_code: int, sse: str) -> JSONResponse:
-    message = str(exc)
+    message = public_upstream_error_message(str(exc))
     if sse == "anthropic":
         return anthropic_error_response(message, status_code)
     return openai_error_response(message, status_code)
@@ -352,7 +359,8 @@ class LoggedCall:
             return _protocol_error_response(exc, 502, sse)
 
         if isinstance(result, dict):
-            self.log("调用完成", result)
+            failed_slots = len(result.get("failed_requests") or []) if self.endpoint.startswith("/v1/images/") else 0
+            self.log("调用完成", result, status="partial" if failed_slots else "success", failed_slots=failed_slots)
             response = dict(result)
             response.pop("_account_email", None)
             return response
@@ -382,8 +390,11 @@ class LoggedCall:
         account_emails: list[str] = []
         conversation_ids: list[str] = []
         failed = False
+        failed_slots = 0
         try:
             for item in items:
+                if isinstance(item, dict) and item.get("object") == "image.generation.failed":
+                    failed_slots += 1
                 log_item = item
                 if self.endpoint == "/v1/chat/completions" and isinstance(item, dict) and "workbench" in item:
                     log_item = {key: value for key, value in item.items() if key != "workbench"}
@@ -409,10 +420,12 @@ class LoggedCall:
         finally:
             if not failed:
                 self.log("流式调用结束", urls=urls, account_email=account_emails[0] if account_emails else "",
-                         conversation_id=conversation_ids[0] if conversation_ids else "")
+                         conversation_id=conversation_ids[0] if conversation_ids else "",
+                         status="partial" if failed_slots else "success", failed_slots=failed_slots)
 
     def log(self, suffix: str, result: object = None, status: str = "success", error: str = "",
-            urls: list[str] | None = None, account_email: str = "", conversation_id: str = "") -> None:
+            urls: list[str] | None = None, account_email: str = "", conversation_id: str = "",
+            failed_slots: int = 0) -> None:
         detail = {
             "key_id": self.identity.get("id"),
             "key_name": self.identity.get("name"),
@@ -424,6 +437,8 @@ class LoggedCall:
             "duration_ms": int((time.time() - self.started) * 1000),
             "status": status,
         }
+        if failed_slots:
+            detail["failed_slots"] = failed_slots
         request_excerpt = _request_excerpt(self.request_text)
         if request_excerpt:
             detail["request_text"] = request_excerpt

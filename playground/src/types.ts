@@ -383,6 +383,7 @@ export interface ImageResponseItem {
 
 export interface ImageApiResponse {
   data: ImageResponseItem[]
+  failed_requests?: Array<{ index: number; message: string }>
   size?: string
   quality?: string
   output_format?: string

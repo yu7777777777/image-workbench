@@ -1,8 +1,20 @@
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from fastapi.responses import JSONResponse
+
+
+_UPSTREAM_HTML = re.compile(r"(?i)(?:^\s*|\bbody\s*=\s*)(?:<!doctype\s+html\b|<(?:html|head|body)\b)")
+
+
+def public_upstream_error_message(message: str) -> str:
+    if not _UPSTREAM_HTML.search(message):
+        return message
+    if re.search(r"\b(?:status\s*=\s*|HTTP\s+)403\b", message, re.IGNORECASE):
+        return "上游服务暂时拒绝了请求，请稍后重试。"
+    return "上游服务暂时不可用，请稍后重试。"
 
 
 def _message_from_value(value: object) -> str:

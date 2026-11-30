@@ -46,6 +46,31 @@ describe('callImageApi', () => {
     expect(cancel).toHaveBeenCalledOnce()
   })
 
+  it.each([false, true])('preserves all results and failed slots for an Images response with SSE %s', async (sse) => {
+    const results = [{ b64_json: 'aW1hZ2Ux' }, { b64_json: 'aW1hZ2Uy' }]
+    const failed = [{ index: 1, message: 'Upstream did not respond' }, { index: 2, message: 'Upstream rejected the request' }]
+    const body = sse
+      ? [
+          ...results.map((item) => ({ object: 'image.generation.result', data: [item] })),
+          ...failed.map((item) => ({ object: 'image.generation.failed', ...item })),
+        ].map((event) => 'data: ' + JSON.stringify(event) + '\n\n').join('') + 'data: [DONE]\n\n'
+      : JSON.stringify({ data: results, failed_requests: failed })
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(body, {
+      headers: { 'Content-Type': sse ? 'text/event-stream' : 'application/json' },
+    }))
+    const result = await callImageApi({
+      settings: normalizeSettings({
+        ...DEFAULT_SETTINGS,
+        profiles: [createDefaultOpenAIProfile({ apiKey: 'test-key', apiMode: 'images', streamImages: sse })],
+      }),
+      prompt: 'test',
+      params: { ...DEFAULT_PARAMS, n: sse ? 1 : 4 },
+      inputImageDataUrls: [],
+    })
+    expect(result.images).toEqual(results.map((image) => 'data:image/png;base64,' + image.b64_json))
+    expect(result.failedRequests).toEqual(failed.map(({ index, message }) => ({ requestIndex: index - 1, error: message })))
+  })
+
   it('keeps the image timeout active while reading the stream body', async () => {
     vi.useFakeTimers()
     const cancel = vi.fn()

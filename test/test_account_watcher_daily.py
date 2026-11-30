@@ -108,6 +108,8 @@ def watcher(monkeypatch):
         ):
             module = ModuleType(name)
             setattr(module, attr, value)
+            if name == "services.auth_service":
+                module.can_use_auth_header = Mock(side_effect=AssertionError("巡检不应调用鉴权头检查"))
             imports.setitem(sys.modules, name, module)
         spec = importlib.util.spec_from_file_location("_offline_watcher", ROOT / "api/support.py")
         module = importlib.util.module_from_spec(spec)

@@ -230,6 +230,14 @@ export function getAgentAssistantBlocks(round: AgentRound | null, taskSlots: Age
   return blocks
 }
 
+export function getAgentRequestErrorText(content: string): string {
+  const text = content.replace(/^请求失败：/, '')
+  if (!/(?:^\s*|\bbody\s*=\s*)(?:<!doctype\s+html\b|<(?:html|head|body)\b)/i.test(text)) return text
+  return /\b(?:status\s*=\s*|HTTP\s+)403\b/i.test(text)
+    ? '上游服务暂时拒绝了请求，请稍后重试。'
+    : '上游服务暂时不可用，请稍后重试。'
+}
+
 export function getAgentAssistantCopyContent(fallbackContent: string, blocks: AgentAssistantBlock[]) {
   if (!blocks.some((block) => block.type !== 'text')) return fallbackContent
 

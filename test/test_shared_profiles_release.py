@@ -41,6 +41,12 @@ def test_enabled_shared_models_preserve_roles(shared_config: SimpleNamespace) ->
 
 
 def test_shared_endpoint_is_json_and_requires_login(shared_config: SimpleNamespace) -> None:
+    proxy_path = ROOT / "api/shared_image_proxy.py"
+    proxy = extract(proxy_path, {"managed_shared_profiles", "_profile_model"})
+    proxy_tree = ast.parse(proxy_path.read_text(encoding="utf-8"))
+    operations = next(node.value for node in proxy_tree.body if isinstance(node, ast.Assign)
+                      and any(isinstance(target, ast.Name) and target.id == "OPENAI_OPERATIONS" for target in node.targets))
+    proxy.update(config=shared_config, OPENAI_OPERATIONS=ast.literal_eval(operations))
     tree = ast.parse((ROOT / "api/system.py").read_text(encoding="utf-8"))
     handler = next(node for node in ast.walk(tree) if isinstance(node, ast.AsyncFunctionDef) and node.name == "get_public_shared_profiles")
     router = APIRouter()
@@ -49,7 +55,8 @@ def test_shared_endpoint_is_json_and_requires_login(shared_config: SimpleNamespa
         if authorization != "Bearer test-session":
             raise HTTPException(status_code=401)
 
-    namespace = {"router": router, "config": shared_config, "Header": Header, "require_identity": require_identity}
+    namespace = {"router": router, "managed_shared_profiles": proxy["managed_shared_profiles"],
+                 "Header": Header, "require_identity": require_identity}
     exec(compile(ast.Module(body=[handler], type_ignores=[]), "shared_route", "exec"), namespace)
     app = FastAPI(); app.include_router(router)
     with TestClient(app) as client:
@@ -57,4 +64,6 @@ def test_shared_endpoint_is_json_and_requires_login(shared_config: SimpleNamespa
         response = client.get("/api/shared-profiles", headers={"Authorization": "Bearer test-session"})
         assert response.status_code == 200
         assert response.headers["content-type"].startswith("application/json")
-        assert len(response.json()["shared_profiles"]) == 2
+        profiles = response.json()["shared_profiles"]
+        assert len(profiles) == 2
+        assert all("api_key" not in item for item in profiles)

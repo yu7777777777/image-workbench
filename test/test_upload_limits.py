@@ -9,6 +9,7 @@ from unittest.mock import Mock
 import pytest
 
 from services import upload_limits
+from utils.helper import WEB_IMAGE_ACCOUNT_SOURCES
 
 LIMIT = '/backend-api/files failed: status=429, body={"detail":{"code":"throttled","message":"你已达到文件上传上限。请18小时 内重试。"}}'
 
@@ -48,6 +49,7 @@ def load_retry_functions() -> dict[str, Any]:
         'mark_upload_limited': upload_limits.mark_upload_limited,
         'upload_limited_tokens': upload_limits.upload_limited_tokens,
         'UPLOAD_LIMIT_MESSAGE': upload_limits.UPLOAD_LIMIT_MESSAGE,
+        'WEB_IMAGE_ACCOUNT_SOURCES': WEB_IMAGE_ACCOUNT_SOURCES,
         'logger': SimpleNamespace(debug=lambda *a: None, warning=lambda *a: None),
         'split_image_model': lambda model: (None, None), 'is_codex_image_model': lambda model: False,
         '_remove_image_conversation_later': lambda *a, **k: None,
