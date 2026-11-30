@@ -56,6 +56,7 @@ import {
   type ChatMessage,
   type ChatThread,
 } from "@/store/chat";
+import { getSessionOwner } from "@/store/auth";
 import { ChatReply } from "./chat-reply";
 import { copyReplyText } from "./chat-markdown";
 import "./chat.css";
@@ -175,7 +176,7 @@ export default function ChatPage() {
   const scroller = useRef<HTMLDivElement>(null);
   const following = useRef(true);
   const thread = chat.threads.find((t) => t.id === chat.activeId);
-  const owner = session ? `${session.role}:${session.subjectId}` : "";
+  const owner = getSessionOwner(session);
   const hasLegacyKey = !!session && !isHttpAuthKey(session.key);
   const { models, modelError, isLoadingModels, retry: loadModels } = useChatModels(hasLegacyKey ? "" : owner);
   useEffect(() => {

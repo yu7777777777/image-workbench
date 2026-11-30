@@ -68,7 +68,11 @@ const observedPrompts = new Map([
 const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url, "http://localhost");
-    if (url.pathname === "/auth/login")
+    if (url.pathname === "/auth/config")
+      return res
+        .writeHead(200, { "Content-Type": "application/json" })
+        .end(JSON.stringify({ registration_enabled: false, needs_admin_setup: false }));
+    if (url.pathname === "/auth/login" || url.pathname === "/auth/me")
       return res
         .writeHead(200, { "Content-Type": "application/json" })
         .end(

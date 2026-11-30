@@ -486,6 +486,15 @@ class ConfigStore:
         self._save()
 
     @property
+    def auth_registration_enabled(self) -> bool:
+        return _normalize_bool(self.data.get("auth_registration_enabled"), False)
+
+    @auth_registration_enabled.setter
+    def auth_registration_enabled(self, value: bool) -> None:
+        self.data["auth_registration_enabled"] = bool(value)
+        self._save()
+
+    @property
     def accounts_file(self) -> Path:
         return DATA_DIR / "accounts.json"
 
@@ -733,6 +742,7 @@ class ConfigStore:
         data["proxy_runtime"] = self.get_public_proxy_runtime_settings()
         data["third_party_apps"] = self.get_third_party_apps_settings()
         data["shared_profiles"] = self.get_shared_profiles()
+        data["auth_registration_enabled"] = self.auth_registration_enabled
         data.pop("auth-key", None)
         return data
 

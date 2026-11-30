@@ -10,7 +10,7 @@ from threading import Event, Thread
 from fastapi import HTTPException, Request
 
 from services.account_service import account_service
-from services.auth_service import auth_service, can_use_auth_header
+from services.auth_service import SESSION_PREFIX, auth_service, can_use_auth_header
 from services.config import config
 
 BASE_DIR = Path(__file__).resolve().parents[1]
@@ -25,9 +25,25 @@ def extract_bearer_token(authorization: str | None) -> str:
 
 
 def _legacy_admin_identity(token: str) -> dict[str, object] | None:
+    getter = getattr(auth_service, "get_legacy_admin_identity", None)
+    if callable(getter):
+        identity = getter(token)
+        if identity is None or isinstance(identity, dict):
+            return identity
     auth_key = str(config.auth_key or "").strip()
     if auth_key and token == auth_key:
-        return {"id": "admin", "name": "管理员", "role": "admin"}
+        return {
+            "id": "admin",
+            "owner_key": "admin:admin",
+            "username": "",
+            "name": "管理员",
+            "role": "admin",
+            "is_super_admin": True,
+            "enabled": True,
+            "has_password": False,
+            "has_api_key": True,
+            "api_key_prefix": "默认管理员密钥",
+        }
     return None
 
 
@@ -42,9 +58,17 @@ def require_legacy_key_identity(raw_key: str) -> dict[str, object]:
 
 
 def _require_identity_for_key(token: str) -> dict[str, object]:
-    identity = _legacy_admin_identity(token) or auth_service.authenticate(token)
+    identity: dict[str, object] | None = None
+    if token.startswith(SESSION_PREFIX):
+        session_auth = getattr(auth_service, "authenticate_session", None)
+        if callable(session_auth):
+            candidate = session_auth(token)
+            if isinstance(candidate, dict):
+                identity = candidate
+    else:
+        identity = _legacy_admin_identity(token) or auth_service.authenticate(token)
     if identity is None:
-        raise HTTPException(status_code=401, detail={"error": "密钥无效或已失效，请重新登录"})
+        raise HTTPException(status_code=401, detail={"error": "登录状态无效或已过期，请重新登录"})
     return identity
 
 
@@ -57,6 +81,41 @@ def require_admin(authorization: str | None) -> dict[str, object]:
     if identity.get("role") != "admin":
         raise HTTPException(status_code=403, detail={"error": "需要管理员权限才能执行这个操作"})
     return identity
+
+
+def require_super_admin(authorization: str | None) -> dict[str, object]:
+    identity = require_admin(authorization)
+    if not bool(identity.get("is_super_admin")):
+        raise HTTPException(status_code=403, detail={"error": "只有超级管理员可以执行这个操作"})
+    return identity
+
+
+def format_auth_session_payload(
+    identity: dict[str, object],
+    *,
+    app_version: str,
+    token: str | None = None,
+) -> dict[str, object]:
+    subject_id = str(identity.get("id") or "")
+    role = "admin" if identity.get("role") == "admin" else "user"
+    is_super_admin = bool(identity.get("is_super_admin", subject_id == "admin"))
+    owner_key = str(identity.get("owner_key") or ("admin:admin" if is_super_admin else f"user:{subject_id}"))
+    payload: dict[str, object] = {
+        "ok": True,
+        "version": app_version,
+        "role": role,
+        "is_super_admin": is_super_admin,
+        "subject_id": subject_id,
+        "owner_key": owner_key,
+        "username": str(identity.get("username") or ""),
+        "name": str(identity.get("name") or ""),
+        "has_password": bool(identity.get("has_password", False)),
+        "has_api_key": bool(identity.get("has_api_key", False)),
+        "api_key_prefix": str(identity.get("api_key_prefix") or ""),
+    }
+    if token:
+        payload["token"] = token
+    return payload
 
 
 def resolve_image_base_url(request: Request) -> str:

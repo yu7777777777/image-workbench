@@ -1,13 +1,14 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Check, ChevronDown, Copy, Eye, EyeOff, FileArchive, FileText, KeyRound, ListChecks, type LucideIcon } from "lucide-react";
+import { Check, ChevronDown, Copy, Eye, EyeOff, FileArchive, FileText, KeyRound, ListChecks, LoaderCircle, RefreshCw, type LucideIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { Card, CardContent } from "@/components/ui/card";
 import webConfig from "@/constants/common-env";
+import { rotateSelfApiKey } from "@/lib/api";
 import { maskSecretKey } from "@/lib/mask-secret";
-import { getStoredAuthSession } from "@/store/auth";
+import { getStoredAuthSession, setStoredAuthSession, type StoredAuthSession } from "@/store/auth";
 
 type ParamRow = [string, string, string];
 
@@ -224,19 +225,23 @@ function ParamTable({ rows }: { rows: ParamRow[] }) {
 }
 
 export function ApiDocsCard() {
-  const [authKey, setAuthKey] = useState("");
+  const [session, setSession] = useState<StoredAuthSession | null>(null);
+  const [generatedKey, setGeneratedKey] = useState("");
   const [showApiKey, setShowApiKey] = useState(false);
   const [copiedKey, setCopiedKey] = useState(false);
+  const [isRotating, setIsRotating] = useState(false);
   const serviceBaseUrl = webConfig.apiUrl.replace(/\/$/, "") || (typeof window !== "undefined" ? window.location.origin : "");
   const openAIBaseUrl = `${serviceBaseUrl}/v1`;
-  const displayKey = authKey
-    ? (showApiKey ? authKey : maskSecretKey(authKey))
-    : "<当前密钥>";
+  const legacyKey = session && !session.key.startsWith("sess-") ? session.key : "";
+  const activeKey = generatedKey || legacyKey;
+  const displayKey = activeKey
+    ? (showApiKey ? activeKey : maskSecretKey(activeKey))
+    : (session?.hasApiKey ? (session.apiKeyPrefix || "<已配置的个人 API Key>") : "<你的 API Key>");
 
   const copyApiKey = async () => {
-    if (!authKey) return;
+    if (!activeKey) return;
     try {
-      await navigator.clipboard.writeText(authKey);
+      await navigator.clipboard.writeText(activeKey);
       setCopiedKey(true);
       toast.success("已复制到剪贴板");
       setTimeout(() => setCopiedKey(false), 2000);
@@ -245,10 +250,34 @@ export function ApiDocsCard() {
     }
   };
 
+  const handleGenerateKey = async () => {
+    if (isRotating) return;
+    setIsRotating(true);
+    try {
+      const res = await rotateSelfApiKey();
+      setGeneratedKey(res.key);
+      setShowApiKey(true);
+      if (session) {
+        const next: StoredAuthSession = {
+          ...session,
+          hasApiKey: true,
+          apiKeyPrefix: res.item.api_key_prefix || session.apiKeyPrefix,
+        };
+        await setStoredAuthSession(next);
+        setSession(next);
+      }
+      toast.success("个人 API Key 已生成，请立即复制保存");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "生成 API Key 失败");
+    } finally {
+      setIsRotating(false);
+    }
+  };
+
   useEffect(() => {
     let active = true;
-    void getStoredAuthSession().then((session) => {
-      if (active) setAuthKey(session?.key || "");
+    void getStoredAuthSession().then((stored) => {
+      if (active) setSession(stored);
     });
     return () => {
       active = false;
@@ -264,7 +293,7 @@ export function ApiDocsCard() {
             接口接入说明
           </div>
           <p className="mt-1 text-xs leading-6 text-stone-500">
-            第三方应用按 OpenAI 兼容接口接入；文件任务接口也使用同一套鉴权方式。
+            第三方应用按 OpenAI 兼容接口接入；请使用个人 API Key（与网页登录密码独立）。
           </p>
         </div>
 
@@ -280,28 +309,39 @@ export function ApiDocsCard() {
           <div className="space-y-1 rounded-xl border border-stone-200 bg-white px-3 py-2">
             <div className="flex items-center justify-between gap-2 text-xs text-stone-500">
               <span>API Key</span>
-              {authKey ? (
-                <div className="flex items-center gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => setShowApiKey((visible) => !visible)}
-                    aria-label={showApiKey ? "隐藏密钥" : "显示密钥"}
-                    aria-pressed={showApiKey}
-                    className="inline-flex items-center gap-1 text-[11px] text-stone-500 hover:text-stone-800"
-                  >
-                    {showApiKey ? <EyeOff className="size-3" /> : <Eye className="size-3" />}
-                    {showApiKey ? "隐藏" : "显示"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void copyApiKey()}
-                    className="inline-flex items-center gap-1 text-[11px] text-stone-500 hover:text-stone-800"
-                  >
-                    {copiedKey ? <Check className="size-3 text-emerald-500" /> : <Copy className="size-3" />}
-                    复制
-                  </button>
-                </div>
-              ) : null}
+              <div className="flex items-center gap-2.5">
+                {activeKey ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setShowApiKey((visible) => !visible)}
+                      aria-label={showApiKey ? "隐藏密钥" : "显示密钥"}
+                      aria-pressed={showApiKey}
+                      className="inline-flex items-center gap-1 text-[11px] text-stone-500 hover:text-stone-800"
+                    >
+                      {showApiKey ? <EyeOff className="size-3" /> : <Eye className="size-3" />}
+                      {showApiKey ? "隐藏" : "显示"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void copyApiKey()}
+                      className="inline-flex items-center gap-1 text-[11px] text-stone-500 hover:text-stone-800"
+                    >
+                      {copiedKey ? <Check className="size-3 text-emerald-500" /> : <Copy className="size-3" />}
+                      复制
+                    </button>
+                  </>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => void handleGenerateKey()}
+                  disabled={isRotating}
+                  className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline disabled:opacity-50"
+                >
+                  {isRotating ? <LoaderCircle className="size-3 animate-spin" /> : <RefreshCw className="size-3" />}
+                  {session?.hasApiKey ? "重置" : "生成"}
+                </button>
+              </div>
             </div>
             <div className="break-all font-mono text-xs text-stone-800">{displayKey}</div>
           </div>

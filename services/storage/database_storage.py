@@ -22,11 +22,20 @@ class AccountModel(Base):
 
 
 class AuthKeyModel(Base):
-    """鉴权密钥数据模型"""
+    """鉴权账号与密钥数据模型"""
     __tablename__ = "auth_keys"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     key_id = Column(String(255), unique=True, nullable=False, index=True)
+    data = Column(Text, nullable=False)
+
+
+class AuthSessionModel(Base):
+    """网页登录会话数据模型"""
+    __tablename__ = "auth_sessions"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    session_id = Column(String(255), unique=True, nullable=False, index=True)
     data = Column(Text, nullable=False)
 
 
@@ -103,7 +112,15 @@ class DatabaseStorageBackend(StorageBackend):
         """保存鉴权密钥数据到数据库"""
         self._save_rows(AuthKeyModel, auth_keys, "id", "key_id")
 
-    def _load_rows(self, model: type[AccountModel] | type[AuthKeyModel]) -> list[dict[str, Any]]:
+    def load_auth_sessions(self) -> list[dict[str, Any]]:
+        """从数据库加载网页登录会话数据"""
+        return self._load_rows(AuthSessionModel)
+
+    def save_auth_sessions(self, sessions: list[dict[str, Any]]) -> None:
+        """保存网页登录会话数据到数据库"""
+        self._save_rows(AuthSessionModel, sessions, "id", "session_id")
+
+    def _load_rows(self, model: type[AccountModel] | type[AuthKeyModel] | type[AuthSessionModel]) -> list[dict[str, Any]]:
         session = self.Session()
         try:
             items = []
@@ -120,7 +137,7 @@ class DatabaseStorageBackend(StorageBackend):
 
     def _save_rows(
         self,
-        model: type[AccountModel] | type[AuthKeyModel],
+        model: type[AccountModel] | type[AuthKeyModel] | type[AuthSessionModel],
         items: list[dict[str, Any]],
         source_key: str,
         target_key: str | None = None,

@@ -14,13 +14,14 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from services.auth_service import auth_service, validate_new_auth_key
+from services.auth_service import AuthPermissionError, auth_service, validate_new_auth_key
 
 from api.support import (
     extract_bearer_token,
     require_admin,
     require_identity,
     require_legacy_key_identity,
+    require_super_admin,
     sanitize_cpa_pool,
     sanitize_cpa_pools,
     sanitize_sub2api_server,
@@ -39,18 +40,31 @@ from services.sub2api_service import (
 
 
 
+class AuthSettingsUpdateRequest(BaseModel):
+    registration_enabled: bool
+
+
 class UserKeyCreateRequest(BaseModel):
     name: str = ""
+    username: str | None = None
+    password: str | None = None
+    role: Literal["admin", "user"] | None = None
+    generate_api_key: bool = False
 
 
 class UserKeyUpdateRequest(BaseModel):
+    username: str | None = None
     name: str | None = None
     enabled: bool | None = None
+    role: Literal["admin", "user"] | None = None
+    password: str | None = None
     key: str | None = None
 
 
 class ChangeSelfProfileRequest(BaseModel):
     name: str | None = None
+    old_password: str | None = None
+    new_password: str | None = None
     old_key: str | None = None
     new_key: str | None = None
 
@@ -172,19 +186,45 @@ def create_router() -> APIRouter:
     router = APIRouter()
     active_refresh_jobs: dict[str | frozenset[str], str] = {}
 
+    @router.get("/api/auth/settings")
+    async def get_auth_settings(authorization: str | None = Header(default=None)):
+        require_admin(authorization)
+        return {"registration_enabled": config.auth_registration_enabled}
+
+    @router.post("/api/auth/settings")
+    async def update_auth_settings(
+        body: AuthSettingsUpdateRequest,
+        authorization: str | None = Header(default=None),
+    ):
+        require_super_admin(authorization)
+        config.auth_registration_enabled = bool(body.registration_enabled)
+        return {"registration_enabled": config.auth_registration_enabled}
+
     @router.get("/api/auth/users")
     async def list_user_keys(authorization: str | None = Header(default=None)):
         require_admin(authorization)
-        return {"items": auth_service.list_keys(role="user")}
+        return {"items": auth_service.list_users()}
 
     @router.post("/api/auth/users")
     async def create_user_key(body: UserKeyCreateRequest, authorization: str | None = Header(default=None)):
-        require_admin(authorization)
+        actor = require_admin(authorization)
         try:
-            item, raw_key = auth_service.create_key(role="user", name=body.name)
+            if body.username is not None or body.password is not None:
+                item, raw_key = auth_service.create_user(
+                    username=body.username or "",
+                    password=body.password or "",
+                    name=body.name,
+                    role=body.role or "user",
+                    generate_api_key=bool(body.generate_api_key),
+                    actor=actor,
+                )
+            else:
+                item, raw_key = auth_service.create_key(role="user", name=body.name)
+        except AuthPermissionError as exc:
+            raise HTTPException(status_code=403, detail={"error": str(exc)}) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
-        return {"item": item, "key": raw_key, "items": auth_service.list_keys(role="user")}
+        return {"item": item, "key": raw_key, "items": auth_service.list_users()}
 
     @router.post("/api/auth/users/{key_id}")
     async def update_user_key(
@@ -192,12 +232,15 @@ def create_router() -> APIRouter:
             body: UserKeyUpdateRequest,
             authorization: str | None = Header(default=None),
     ):
-        require_admin(authorization)
+        actor = require_admin(authorization)
         updates = {
             key: value
             for key, value in {
+                "username": body.username,
                 "name": body.name,
                 "enabled": body.enabled,
+                "role": body.role,
+                "password": body.password,
                 "key": body.key,
             }.items()
             if value is not None
@@ -205,19 +248,71 @@ def create_router() -> APIRouter:
         if not updates:
             raise HTTPException(status_code=400, detail={"error": "还没有检测到改动，请修改后再保存"})
         try:
-            item = auth_service.update_key(key_id, updates, role="user")
+            item = auth_service.update_user(key_id, updates, actor=actor)
+        except AuthPermissionError as exc:
+            raise HTTPException(status_code=403, detail={"error": str(exc)}) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
         if item is None:
-            raise HTTPException(status_code=404, detail={"error": "这条用户密钥不存在，可能已经被删除"})
-        return {"item": item, "items": auth_service.list_keys(role="user")}
+            raise HTTPException(status_code=404, detail={"error": "这个账号不存在，可能已经被删除"})
+        return {"item": item, "items": auth_service.list_users()}
+
+    @router.post("/api/auth/users/{key_id}/api-key")
+    async def rotate_user_api_key(key_id: str, authorization: str | None = Header(default=None)):
+        actor = require_admin(authorization)
+        try:
+            item, raw_key = auth_service.rotate_api_key(key_id, actor=actor)
+        except AuthPermissionError as exc:
+            raise HTTPException(status_code=403, detail={"error": str(exc)}) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail={"error": str(exc)}) from exc
+        return {"item": item, "key": raw_key, "items": auth_service.list_users()}
+
+    @router.delete("/api/auth/users/{key_id}/api-key")
+    async def revoke_user_api_key(key_id: str, authorization: str | None = Header(default=None)):
+        actor = require_admin(authorization)
+        try:
+            item = auth_service.revoke_api_key(key_id, actor=actor)
+        except AuthPermissionError as exc:
+            raise HTTPException(status_code=403, detail={"error": str(exc)}) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
+        if item is None:
+            raise HTTPException(status_code=404, detail={"error": "这个账号不存在，可能已经被删除"})
+        return {"item": item, "items": auth_service.list_users()}
 
     @router.delete("/api/auth/users/{key_id}")
     async def delete_user_key(key_id: str, authorization: str | None = Header(default=None)):
-        require_admin(authorization)
-        if not auth_service.delete_key(key_id, role="user"):
-            raise HTTPException(status_code=404, detail={"error": "这条用户密钥不存在，可能已经被删除"})
-        return {"items": auth_service.list_keys(role="user")}
+        actor = require_admin(authorization)
+        try:
+            deleted = auth_service.delete_user(key_id, actor=actor)
+        except AuthPermissionError as exc:
+            raise HTTPException(status_code=403, detail={"error": str(exc)}) from exc
+        if not deleted:
+            raise HTTPException(status_code=404, detail={"error": "这个账号不存在，可能已经被删除"})
+        return {"items": auth_service.list_users()}
+
+    @router.post("/api/auth/self/api-key")
+    async def rotate_self_api_key(authorization: str | None = Header(default=None)):
+        identity = require_identity(authorization)
+        user_id = str(identity.get("id") or "")
+        try:
+            item, raw_key = auth_service.rotate_api_key(user_id, actor=identity)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
+        return {"item": item, "key": raw_key}
+
+    @router.delete("/api/auth/self/api-key")
+    async def revoke_self_api_key(authorization: str | None = Header(default=None)):
+        identity = require_identity(authorization)
+        user_id = str(identity.get("id") or "")
+        try:
+            item = auth_service.revoke_api_key(user_id, actor=identity)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
+        if item is None:
+            raise HTTPException(status_code=404, detail={"error": "账号不存在"})
+        return {"item": item}
 
     @router.post("/api/auth/self/profile")
     async def update_self_profile(
@@ -226,15 +321,36 @@ def create_router() -> APIRouter:
     ):
         old_key = (body.old_key or "").strip()
         new_key = (body.new_key or "").strip()
-        name = (body.name or "").strip()
-        if authorization is None and old_key and new_key and not name:
+        name = (body.name or "").strip() if body.name is not None else None
+        if authorization is None and old_key and new_key and not name and body.new_password is None:
             identity = require_legacy_key_identity(old_key)
-            current_key = old_key
+            current_token = old_key
         else:
             identity = require_identity(authorization)
-            current_key = extract_bearer_token(authorization)
+            current_token = extract_bearer_token(authorization)
         user_id = str(identity.get("id") or "")
 
+        # 账号密码自助改密 / 改昵称路径
+        if body.new_password is not None or (body.new_key is None and name is not None):
+            try:
+                item = auth_service.update_self_profile(
+                    user_id,
+                    name=name,
+                    old_password=body.old_password,
+                    new_password=body.new_password,
+                    current_session_token=current_token,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
+            if item is None:
+                raise HTTPException(status_code=404, detail={"error": "用户账号不存在或已被停用"})
+            return {
+                "success": True,
+                "message": "修改成功",
+                "user": item,
+            }
+
+        # 兼容旧密钥自助更换路径
         updates: dict[str, object] = {}
         if name:
             updates["name"] = name
@@ -242,7 +358,7 @@ def create_router() -> APIRouter:
         if body.new_key is not None:
             if len(new_key) < 6:
                 raise HTTPException(status_code=400, detail={"error": "新密钥长度至少 6 位"})
-            if not old_key or old_key != current_key:
+            if not old_key or old_key != current_token:
                 raise HTTPException(status_code=400, detail={"error": "当前旧密钥不匹配，请重新确认当前密钥"})
             try:
                 validate_new_auth_key(new_key)

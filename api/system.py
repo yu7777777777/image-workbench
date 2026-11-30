@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Lock
 from urllib.parse import quote
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request
@@ -12,8 +14,17 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict
 
+from api import support
 from api.shared_image_proxy import managed_shared_profiles
-from api.support import require_admin, require_identity, require_legacy_key_identity, resolve_image_base_url
+from api.support import (
+    extract_bearer_token,
+    format_auth_session_payload,
+    require_admin,
+    require_identity,
+    require_legacy_key_identity,
+    resolve_image_base_url,
+)
+from services.auth_service import AuthDisabledError
 from services.backup_service import BackupError, backup_service
 from services.config import BASE_DIR, config
 from services.image_service import (
@@ -182,8 +193,88 @@ class BackupDeleteRequest(BaseModel):
     key: str = ""
 
 
+class RegisterRequest(BaseModel):
+    username: str = ""
+    password: str = ""
+    name: str = ""
+
+
+class SetupAdminRequest(BaseModel):
+    admin_key: str = ""
+    username: str = ""
+    password: str = ""
+    name: str = ""
+
+
+class _ActionRateLimiter:
+    """按客户端 IP 限制高频敏感操作（如注册、超管初始化）。"""
+
+    def __init__(self, *, max_attempts: int = 10, window_secs: float = 3600.0) -> None:
+        self.max_attempts = max_attempts
+        self.window_secs = window_secs
+        self._attempts: dict[str, list[float]] = {}
+        self._lock = Lock()
+
+    def check_and_record(self, ip: str) -> bool:
+        if not ip:
+            return True
+        now = time.monotonic()
+        with self._lock:
+            fresh = [ts for ts in self._attempts.get(ip, []) if now - ts < self.window_secs]
+            if len(fresh) >= self.max_attempts:
+                self._attempts[ip] = fresh
+                return False
+            fresh.append(now)
+            self._attempts[ip] = fresh
+            return True
+
+
+def _request_client_ip(request: Request) -> str:
+    return str(request.client.host) if request.client and request.client.host else ""
+
+
 def create_router(app_version: str) -> APIRouter:
     router = APIRouter()
+    register_limiter = _ActionRateLimiter(max_attempts=10, window_secs=3600.0)
+    setup_limiter = _ActionRateLimiter(max_attempts=15, window_secs=600.0)
+
+    @router.get("/auth/config")
+    async def get_auth_config():
+        return {
+            "registration_enabled": config.auth_registration_enabled,
+            "needs_admin_setup": support.auth_service.needs_admin_setup(),
+        }
+
+    @router.post("/auth/setup-admin")
+    async def setup_admin(body: SetupAdminRequest, request: Request):
+        if not setup_limiter.check_and_record(_request_client_ip(request)):
+            raise HTTPException(status_code=429, detail={"error": "尝试次数过多，请稍后再试"})
+        try:
+            identity, token = support.auth_service.setup_super_admin(
+                admin_key=body.admin_key,
+                username=body.username,
+                password=body.password,
+                name=body.name,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
+        return format_auth_session_payload(identity, app_version=app_version, token=token)
+
+    @router.post("/auth/register")
+    async def register(body: RegisterRequest, request: Request):
+        if not config.auth_registration_enabled:
+            raise HTTPException(status_code=403, detail={"error": "当前未开放注册，请联系管理员创建账号"})
+        if not register_limiter.check_and_record(_request_client_ip(request)):
+            raise HTTPException(status_code=429, detail={"error": "注册请求过于频繁，请稍后再试"})
+        try:
+            identity, token = support.auth_service.register_user(
+                username=body.username,
+                password=body.password,
+                name=body.name,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
+        return format_auth_session_payload(identity, app_version=app_version, token=token)
 
     @router.post("/auth/login")
     async def login(request: Request, authorization: str | None = Header(default=None)):
@@ -193,17 +284,34 @@ def create_router(app_version: str) -> APIRouter:
                 body = await request.json()
             except (UnicodeDecodeError, ValueError):
                 body = None
+            if isinstance(body, dict) and ("username" in body or "password" in body):
+                username = body.get("username") if isinstance(body.get("username"), str) else ""
+                password = body.get("password") if isinstance(body.get("password"), str) else ""
+                try:
+                    result = support.auth_service.authenticate_password(username, password)
+                except AuthDisabledError as exc:
+                    raise HTTPException(status_code=403, detail={"error": str(exc)}) from exc
+                if result is None:
+                    raise HTTPException(status_code=401, detail={"error": "用户名或密码错误"})
+                identity, token = result
+                return format_auth_session_payload(identity, app_version=app_version, token=token)
             key = body.get("key") if isinstance(body, dict) else None
             identity = require_legacy_key_identity(key if isinstance(key, str) else "")
         else:
             identity = require_identity(authorization)
-        return {
-            "ok": True,
-            "version": app_version,
-            "role": identity.get("role"),
-            "subject_id": identity.get("id"),
-            "name": identity.get("name"),
-        }
+        return format_auth_session_payload(identity, app_version=app_version)
+
+    @router.get("/auth/me")
+    async def get_auth_me(authorization: str | None = Header(default=None)):
+        identity = require_identity(authorization)
+        return format_auth_session_payload(identity, app_version=app_version)
+
+    @router.post("/auth/logout")
+    async def logout(authorization: str | None = Header(default=None)):
+        token = extract_bearer_token(authorization)
+        if token:
+            support.auth_service.revoke_session(token)
+        return {"ok": True}
 
     @router.get("/version")
     async def get_version():
@@ -249,9 +357,12 @@ def create_router(app_version: str) -> APIRouter:
 
     @router.post("/api/settings")
     async def save_settings(body: SettingsUpdateRequest, authorization: str | None = Header(default=None)):
-        require_admin(authorization)
+        identity = require_admin(authorization)
+        payload = body.model_dump(mode="python")
+        if not bool(identity.get("is_super_admin")):
+            payload.pop("auth_registration_enabled", None)
         try:
-            return {"config": config.update(body.model_dump(mode="python"))}
+            return {"config": config.update(payload)}
         except ValueError as exc:
             raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
 

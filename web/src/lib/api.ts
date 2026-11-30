@@ -336,22 +336,99 @@ type ImageTaskListResponse = {
   missing_ids: string[];
 };
 
+export type AuthConfigResponse = {
+  registration_enabled: boolean;
+  needs_admin_setup: boolean;
+};
+
 export type LoginResponse = {
   ok: boolean;
   version: string;
+  token?: string;
   role: AuthRole;
+  is_super_admin?: boolean;
   subject_id: string;
+  owner_key?: string;
+  username?: string;
   name: string;
+  has_password?: boolean;
+  has_api_key?: boolean;
+  api_key_prefix?: string;
 };
 
 export type UserKey = {
   id: string;
+  owner_key?: string;
+  username?: string;
   name: string;
-  role: "user";
+  role: AuthRole;
+  is_super_admin?: boolean;
   enabled: boolean;
+  has_password?: boolean;
+  has_api_key?: boolean;
+  api_key_prefix?: string;
   created_at: string | null;
+  last_login_at?: string | null;
   last_used_at: string | null;
 };
+
+export async function fetchAuthConfig() {
+  return httpRequest<AuthConfigResponse>("/auth/config", {
+    method: "GET",
+    redirectOnUnauthorized: false,
+    sendStoredAuth: false,
+  });
+}
+
+export async function setupSuperAdmin(payload: {
+  admin_key: string;
+  username: string;
+  password: string;
+  name?: string;
+}) {
+  return httpRequest<LoginResponse>("/auth/setup-admin", {
+    method: "POST",
+    body: payload,
+    redirectOnUnauthorized: false,
+    sendStoredAuth: false,
+  });
+}
+
+export async function loginWithPassword(username: string, password: string) {
+  return httpRequest<LoginResponse>("/auth/login", {
+    method: "POST",
+    body: { username: username.trim(), password },
+    redirectOnUnauthorized: false,
+    sendStoredAuth: false,
+  });
+}
+
+export async function registerAccount(username: string, password: string, name?: string) {
+  return httpRequest<LoginResponse>("/auth/register", {
+    method: "POST",
+    body: { username: username.trim(), password, ...(name?.trim() ? { name: name.trim() } : {}) },
+    redirectOnUnauthorized: false,
+    sendStoredAuth: false,
+  });
+}
+
+export async function fetchCurrentSession(token: string) {
+  const normalizedToken = String(token || "").trim();
+  if (!normalizedToken) throw new Error("未登录");
+  return httpRequest<LoginResponse>("/auth/me", {
+    method: "GET",
+    headers: { Authorization: bearerAuthHeader(normalizedToken) },
+    redirectOnUnauthorized: false,
+    sendStoredAuth: false,
+  });
+}
+
+export async function logoutSession() {
+  return httpRequest<{ ok: boolean }>("/auth/logout", {
+    method: "POST",
+    redirectOnUnauthorized: false,
+  });
+}
 
 export async function login(authKey: string) {
   const normalizedAuthKey = String(authKey || "").trim();
@@ -803,22 +880,68 @@ export async function cleanupAccountLogs(days: number) {
   return httpRequest<{ removed: number }>("/api/logs/cleanup", { method: "POST", body: { days } });
 }
 
+export async function fetchAuthSettings() {
+  return httpRequest<{ registration_enabled: boolean }>("/api/auth/settings");
+}
+
+export async function updateAuthSettings(registrationEnabled: boolean) {
+  return httpRequest<{ registration_enabled: boolean }>("/api/auth/settings", {
+    method: "POST",
+    body: { registration_enabled: registrationEnabled },
+  });
+}
+
 export async function fetchUserKeys() {
   return httpRequest<{ items: UserKey[] }>("/api/auth/users");
 }
 
 export async function createUserKey(name: string) {
-  return httpRequest<{ item: UserKey; key: string; items: UserKey[] }>("/api/auth/users", {
+  return httpRequest<{ item: UserKey; key: string | null; items: UserKey[] }>("/api/auth/users", {
     method: "POST",
     body: { name },
   });
 }
 
-export async function updateUserKey(keyId: string, updates: { enabled?: boolean; name?: string; key?: string }) {
+export async function createUserAccount(payload: {
+  username: string;
+  password: string;
+  name?: string;
+  role?: AuthRole;
+  generate_api_key?: boolean;
+}) {
+  return httpRequest<{ item: UserKey; key: string | null; items: UserKey[] }>("/api/auth/users", {
+    method: "POST",
+    body: payload,
+  });
+}
+
+export async function updateUserKey(
+  keyId: string,
+  updates: {
+    username?: string;
+    enabled?: boolean;
+    name?: string;
+    role?: AuthRole;
+    password?: string;
+    key?: string;
+  },
+) {
   if (updates.key !== undefined) validateNewAuthKey(updates.key);
   return httpRequest<{ item: UserKey; items: UserKey[] }>(`/api/auth/users/${keyId}`, {
     method: "POST",
     body: updates,
+  });
+}
+
+export async function rotateUserApiKey(userId: string) {
+  return httpRequest<{ item: UserKey; key: string; items: UserKey[] }>(`/api/auth/users/${userId}/api-key`, {
+    method: "POST",
+  });
+}
+
+export async function revokeUserApiKey(userId: string) {
+  return httpRequest<{ item: UserKey; items: UserKey[] }>(`/api/auth/users/${userId}/api-key`, {
+    method: "DELETE",
   });
 }
 
@@ -828,7 +951,25 @@ export async function deleteUserKey(keyId: string) {
   });
 }
 
-export async function updateSelfProfile(payload: { name?: string; old_key?: string; new_key?: string }) {
+export async function rotateSelfApiKey() {
+  return httpRequest<{ item: UserKey; key: string }>("/api/auth/self/api-key", {
+    method: "POST",
+  });
+}
+
+export async function revokeSelfApiKey() {
+  return httpRequest<{ item: UserKey }>("/api/auth/self/api-key", {
+    method: "DELETE",
+  });
+}
+
+export async function updateSelfProfile(payload: {
+  name?: string;
+  old_password?: string;
+  new_password?: string;
+  old_key?: string;
+  new_key?: string;
+}) {
   if (payload.new_key !== undefined) validateNewAuthKey(payload.new_key);
   const storedKey = payload.new_key ? await getStoredAuthKey() : "";
   const rotatingLegacyKey = Boolean(storedKey) && !isHttpAuthKey(storedKey);

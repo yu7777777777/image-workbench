@@ -5,7 +5,7 @@ import { LoaderCircle } from "lucide-react";
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useAuthGuard } from "@/lib/use-auth-guard";
-import type { StoredAuthSession } from "@/store/auth";
+import { getSessionOwner, type StoredAuthSession } from "@/store/auth";
 import { AccountSettingsCard } from "./components/account-settings-card";
 import { ApiDocsCard } from "./components/api-docs-card";
 import { GallerySettingsCard } from "./components/gallery-settings-card";
@@ -15,7 +15,7 @@ import { StandaloneChatSettingsCard } from "./components/standalone-chat-setting
 const AdminSettingsPageContent = lazy(() => import("./components/admin-settings-page"));
 
 const userSettingsTabs = [
-  { value: "account", title: "账号与密钥" },
+  { value: "account", title: "账号与安全" },
   { value: "workspace", title: "工作台" },
   { value: "chat", title: "独立对话" },
   { value: "api-docs", title: "接口接入" },
@@ -23,6 +23,7 @@ const userSettingsTabs = [
 
 function UserSettingsPageContent({ initialSession }: { initialSession: StoredAuthSession }) {
   const [session, setSession] = useState(initialSession);
+  const owner = getSessionOwner(session);
   return (
     <div className="min-w-0 pt-5">
       <SettingsHeader />
@@ -40,10 +41,10 @@ function UserSettingsPageContent({ initialSession }: { initialSession: StoredAut
           <AccountSettingsCard session={session} onSessionChange={setSession} />
         </TabsContent>
         <TabsContent value="workspace">
-          <GallerySettingsCard showSharedProfiles={false} owner={`${session.role}:${session.subjectId}`} />
+          <GallerySettingsCard showSharedProfiles={false} owner={owner} />
         </TabsContent>
         <TabsContent value="chat">
-          <StandaloneChatSettingsCard owner={`${session.role}:${session.subjectId}`} />
+          <StandaloneChatSettingsCard owner={owner} />
         </TabsContent>
         <TabsContent value="api-docs">
           <ApiDocsCard />
@@ -63,14 +64,22 @@ function SettingsLoading() {
 }
 
 export default function SettingsPage() {
-  const { session } = useAuthGuard();
+  const { session: guardedSession } = useAuthGuard();
+  const [sessionOverride, setSessionOverride] = useState<StoredAuthSession | null>(null);
+  const session = sessionOverride && guardedSession && sessionOverride.subjectId === guardedSession.subjectId
+    ? sessionOverride
+    : guardedSession;
 
   if (!session) return <SettingsLoading />;
 
   if (session.role === "admin") {
     return (
       <Suspense fallback={<SettingsLoading />}>
-        <AdminSettingsPageContent owner={`${session.role}:${session.subjectId}`} />
+        <AdminSettingsPageContent
+          owner={getSessionOwner(session)}
+          session={session}
+          onSessionChange={setSessionOverride}
+        />
       </Suspense>
     );
   }

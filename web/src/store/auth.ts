@@ -7,8 +7,14 @@ export type AuthRole = "admin" | "user";
 export type StoredAuthSession = {
   key: string;
   role: AuthRole;
+  isSuperAdmin: boolean;
   subjectId: string;
+  ownerKey: string;
+  username: string;
   name: string;
+  hasPassword: boolean;
+  hasApiKey: boolean;
+  apiKeyPrefix: string;
 };
 
 export const AUTH_KEY_STORAGE_KEY = "chatgpt2api_auth_key";
@@ -18,6 +24,23 @@ const authStorage = localforage.createInstance({
   name: "chatgpt2api",
   storeName: "auth",
 });
+
+export function getSessionOwner(session: Pick<StoredAuthSession, "role" | "subjectId" | "ownerKey" | "isSuperAdmin"> | null | undefined): string {
+  if (!session) return "";
+  const explicit = String(session.ownerKey || "").trim();
+  if (explicit) return explicit;
+  const subjectId = String(session.subjectId || "").trim();
+  if (!subjectId) return "";
+  if (session.isSuperAdmin || subjectId === "admin") {
+    return "admin:admin";
+  }
+  return `user:${subjectId}`;
+}
+
+export function getRoleLabel(session: Pick<StoredAuthSession, "role" | "isSuperAdmin">): string {
+  if (session.isSuperAdmin) return "超级管理员";
+  return session.role === "admin" ? "管理员" : "普通用户";
+}
 
 function normalizeSession(value: unknown, fallbackKey = ""): StoredAuthSession | null {
   if (!value || typeof value !== "object") {
@@ -31,11 +54,24 @@ function normalizeSession(value: unknown, fallbackKey = ""): StoredAuthSession |
     return null;
   }
 
+  const subjectId = String(candidate.subjectId || "").trim();
+  const isSuperAdmin = typeof candidate.isSuperAdmin === "boolean"
+    ? candidate.isSuperAdmin
+    : subjectId === "admin";
+  const ownerKey = String(candidate.ownerKey || "").trim()
+    || (isSuperAdmin || subjectId === "admin" ? "admin:admin" : (subjectId ? `user:${subjectId}` : ""));
+
   return {
     key,
     role,
-    subjectId: String(candidate.subjectId || "").trim(),
+    isSuperAdmin,
+    subjectId,
+    ownerKey,
+    username: String(candidate.username || "").trim(),
     name: String(candidate.name || "").trim(),
+    hasPassword: Boolean(candidate.hasPassword),
+    hasApiKey: Boolean(candidate.hasApiKey),
+    apiKeyPrefix: String(candidate.apiKeyPrefix || "").trim(),
   };
 }
 
