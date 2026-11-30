@@ -279,32 +279,41 @@ export function CreativeExampleGallery({ itemId, exampleIds, revision, onLightbo
   ) : null;
 
   return (
-    <div className="grid min-w-0 gap-2" data-creative-media>
-      <div className="group relative flex min-h-36 items-center justify-center rounded-xl bg-muted/45 p-2 sm:p-3">
+    <div className="grid min-w-0 gap-2.5" data-creative-media>
+      <div className="group relative flex h-[clamp(200px,52dvh,520px)] max-md:h-[clamp(180px,38dvh,330px)] items-center justify-center overflow-hidden rounded-xl bg-muted/55">
         <button
           type="button"
           aria-label={`放大查看示例图 ${currentIndex + 1}`}
           onClick={() => setLightbox(true)}
-          className="relative flex w-full cursor-zoom-in items-center justify-center rounded-lg focus-visible:outline-2 focus-visible:outline-primary"
+          className="flex size-full cursor-zoom-in items-center justify-center focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
         >
           <CreativeImage
             key={selectedId}
             source={{ itemId, exampleId: selectedId, revision }}
             alt={`示例图 ${currentIndex + 1}`}
-            className="max-h-[min(56dvh,44rem)] w-full rounded-lg object-contain md:max-h-[min(68dvh,46rem)]"
+            className="max-h-full max-w-full object-contain"
           />
-          <span className="pointer-events-none absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-full bg-black/60 px-2.5 py-1 text-xs text-white opacity-0 transition-opacity group-hover:opacity-100">
-            <ZoomIn className="size-3.5" />查看大图
-          </span>
+        </button>
+      </div>
+      <div className="flex items-center justify-between gap-2 px-0.5">
+        <span className="text-xs text-muted-foreground">
+          {currentIndex + 1} / {exampleIds.length}
+        </span>
+        <button
+          type="button"
+          onClick={() => setLightbox(true)}
+          className="rounded-md px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground"
+        >
+          查看原图
         </button>
       </div>
       {exampleIds.length > 1 && (
-        <div className="flex gap-2 overflow-x-auto p-0.5">
+        <div className="flex flex-wrap gap-2">
           {exampleIds.map((exampleId, index) => (
             <button key={exampleId} type="button" aria-label={`查看示例图 ${index + 1}`} aria-pressed={selectedId === exampleId}
-              className={`size-14 shrink-0 overflow-hidden rounded-md border ${selectedId === exampleId ? "ring-2 ring-primary" : ""}`}
+              className={`size-[52px] shrink-0 overflow-hidden rounded-lg bg-background p-0.5 transition ${selectedId === exampleId ? "border-2 border-primary" : "border border-border hover:border-muted-foreground/50"}`}
               onClick={() => setSelectedId(exampleId)}>
-              <CreativeImage source={{ itemId, exampleId, revision }} alt="" className="size-full object-cover" />
+              <CreativeImage source={{ itemId, exampleId, revision }} alt="" className="size-full rounded-[4px] object-contain" />
             </button>
           ))}
         </div>

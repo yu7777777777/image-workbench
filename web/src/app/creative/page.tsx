@@ -440,6 +440,7 @@ function CreativeLibrary({ storageKey, isAdmin }: { storageKey: string; isAdmin:
 
       {selected && <Dialog open onOpenChange={(open) => { if (!open && !removing && !lightboxOpen) { setSelected(null); setConfirmDelete(false); setDeleteError(""); } }}>
         <DialogContent
+          showCloseButton={false}
           onOpenAutoFocus={(event) => {
             event.preventDefault();
             detailTitleRef.current?.focus({ preventScroll: true });
@@ -447,111 +448,145 @@ function CreativeLibrary({ storageKey, isAdmin }: { storageKey: string; isAdmin:
           onPointerDownOutside={(event) => { if (lightboxOpen) event.preventDefault(); }}
           onInteractOutside={(event) => { if (lightboxOpen) event.preventDefault(); }}
           onEscapeKeyDown={(event) => { if (lightboxOpen) event.preventDefault(); }}
-          className={`max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden p-0 ${selected.example_ids.length ? "w-[min(94vw,72rem)]" : "w-[min(94vw,38rem)]"}`}
+          className={`flex max-h-[90dvh] flex-col gap-0 overflow-hidden rounded-2xl border border-border/80 p-0 ${selected.example_ids.length ? "w-[min(1040px,calc(100vw-24px))]" : "w-[min(680px,calc(100vw-24px))]"}`}
         >
-          <DialogHeader className="border-b px-4 py-4 pr-12 sm:px-6 sm:pr-14">
-            <div className="flex flex-wrap items-center gap-2">
-              <DialogTitle ref={detailTitleRef} tabIndex={-1} className="break-words leading-snug outline-none">{selected.title || categories[selected.kind]}</DialogTitle>
+          <DialogHeader className="flex shrink-0 flex-row items-center justify-between gap-3 border-b px-5 py-4">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+              <DialogTitle ref={detailTitleRef} tabIndex={-1} className="break-words text-[17px] font-semibold leading-snug outline-none">
+                {selected.title || categories[selected.kind]}
+              </DialogTitle>
               {selected.is_mine && (
                 <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">我创建的</span>
               )}
             </div>
             <DialogDescription className="sr-only">{useDescriptions[selected.kind]}</DialogDescription>
-            {selected.tags.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {selected.tags.map((tag) => (
-                  <button
-                    key={tag}
-                    type="button"
-                    onClick={() => {
-                      setFilters({ ...viewFilters, tag });
-                      setSelected(null);
-                    }}
-                    className="rounded-full border border-border bg-muted/70 px-2.5 py-0.5 text-xs text-muted-foreground transition-colors hover:border-primary/50 hover:text-primary"
-                  >
-                    #{tag}
-                  </button>
-                ))}
-              </div>
-            )}
+            <button
+              type="button"
+              disabled={removing}
+              onClick={() => { setSelected(null); setConfirmDelete(false); setDeleteError(""); }}
+              className="shrink-0 rounded-lg px-2.5 py-1 text-sm text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground disabled:opacity-50"
+            >
+              关闭
+            </button>
           </DialogHeader>
-          <div className={`grid min-h-0 items-start gap-5 overflow-y-auto p-4 sm:p-6 ${selected.example_ids.length ? "md:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]" : ""}`}>
-            {selected.example_ids.length > 0 && (
-              <CreativeExampleGallery itemId={selected.id} exampleIds={selected.example_ids} revision={selected.updated_at} onLightboxChange={setLightboxOpen} />
-            )}
-            <div className="grid min-w-0 gap-3" data-creative-details>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold">{selected.kind === "skill" ? "技能步骤" : "提示词"}</h2>
-                <div className="flex items-center gap-1.5">
-                  {selected.kind === "skill" && (
-                    <div className="inline-flex rounded-md border bg-muted/50 p-0.5 text-xs" role="group" aria-label="技能展示模式">
-                      <button
-                        type="button"
-                        aria-pressed={skillViewMode === "preview"}
-                        onClick={() => setSkillViewMode("preview")}
-                        className={`rounded px-2 py-0.5 transition-colors ${skillViewMode === "preview" ? "bg-background font-medium text-foreground shadow-2xs" : "text-muted-foreground hover:text-foreground"}`}
-                      >
-                        排版
-                      </button>
-                      <button
-                        type="button"
-                        aria-pressed={skillViewMode === "source"}
-                        onClick={() => setSkillViewMode("source")}
-                        className={`rounded px-2 py-0.5 transition-colors ${skillViewMode === "source" ? "bg-background font-medium text-foreground shadow-2xs" : "text-muted-foreground hover:text-foreground"}`}
-                      >
-                        源码
-                      </button>
-                    </div>
-                  )}
-                  <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => void handleCopyContent(selected)}>
-                    {copiedId === selected.id ? <Check className="size-3.5 text-emerald-600" /> : <Copy className="size-3.5" />}
-                    {copiedId === selected.id ? "已复制" : "一键复制"}
-                  </Button>
-                </div>
-              </div>
-              {selected.kind === "skill" && skillViewMode === "preview" ? (
-                <div className="creative-markdown rounded-lg bg-muted/60 p-3.5 md:max-h-[52dvh] md:overflow-y-auto">
-                  <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                    {stripSkillFrontmatter(selected.content) || selected.content}
-                  </ReactMarkdown>
-                </div>
-              ) : (
-                <pre className="whitespace-pre-wrap rounded-lg bg-muted/60 p-3 font-sans text-sm leading-relaxed [overflow-wrap:anywhere] md:max-h-[52dvh] md:overflow-y-auto">{selected.content}</pre>
+
+          <div className="min-h-0 flex-1 overflow-y-auto p-5">
+            <div className={`grid items-start gap-5 ${selected.example_ids.length ? "md:grid-cols-2" : ""}`}>
+              {selected.example_ids.length > 0 && (
+                <CreativeExampleGallery itemId={selected.id} exampleIds={selected.example_ids} revision={selected.updated_at} onLightboxChange={setLightboxOpen} />
               )}
-              {confirmDelete && <p role="status" className="text-sm text-destructive">删除后，此条目将从创意广场移除。</p>}
-              {deleteError && <p role="alert" className="text-sm text-destructive">{deleteError}</p>}
-              {favoriteError && <p role="alert" className="text-sm text-destructive">{favoriteError}</p>}
-              <DialogFooter className="items-start gap-2 sm:flex-col sm:justify-start">
-                {confirmDelete ? <div className="flex flex-wrap gap-2">
-                  <Button variant="destructive" size="sm" disabled={removing} onClick={() => void remove(selected)}>{removing ? "正在删除…" : "确认删除"}</Button>
-                  <Button variant="ghost" size="sm" disabled={removing} onClick={() => { setConfirmDelete(false); setDeleteError(""); }}>取消删除</Button>
-                </div> : <>
-                  <div className="flex flex-wrap gap-2">
-                    {(selected.kind === "prompt" ? ["gallery", "agent", "canvas"] as const : ["agent"] as const).map((mode) => (
-                      <Button key={mode} size="sm" variant={selected.kind === "prompt" ? "outline" : "default"} asChild>
-                        <Link href={`/image/?mode=${mode}&creative=${selected.id}`}>
-                          {selected.kind === "skill" ? "应用到 Agent 对话" : targets[mode]}
-                        </Link>
-                      </Button>
+              <div className="grid min-w-0 gap-4" data-creative-details>
+                {selected.tags.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {selected.tags.map((tag) => (
+                      <button
+                        key={tag}
+                        type="button"
+                        onClick={() => {
+                          setFilters({ ...viewFilters, tag });
+                          setSelected(null);
+                        }}
+                        className="rounded-full border border-border bg-muted/60 px-2.5 py-0.5 text-xs text-muted-foreground transition-colors hover:border-primary/50 hover:text-primary"
+                      >
+                        #{tag}
+                      </button>
                     ))}
                   </div>
-                  <div className="flex flex-wrap gap-1">
-                    <Button size="sm" variant="ghost" aria-pressed={selected.is_favorite}
-                      disabled={pendingFavorites.includes(selected.id)} onClick={() => void toggleFavorite(selected)}>
-                      <Star aria-hidden="true" className={selected.is_favorite ? "fill-amber-400 text-amber-600 dark:text-amber-400" : ""} />
-                      {selected.is_favorite ? "取消收藏" : "收藏"}
-                    </Button>
-                    {(selected.can_manage ?? isAdmin) && (
-                      <>
-                        <Button size="sm" variant="ghost" onClick={() => { setEditing(selected); setSelected(null); }}>编辑</Button>
-                        <Button size="sm" variant="ghost" onClick={() => setConfirmDelete(true)}>删除</Button>
-                      </>
-                    )}
+                )}
+                <div className="grid min-w-0 gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-sm font-semibold">{selected.kind === "skill" ? "技能步骤" : "提示词"}</h2>
+                    <div className="flex items-center gap-1.5">
+                      {selected.kind === "skill" && (
+                        <div className="inline-flex rounded-lg border bg-muted/50 p-0.5 text-xs" role="group" aria-label="技能展示模式">
+                          <button
+                            type="button"
+                            aria-pressed={skillViewMode === "preview"}
+                            onClick={() => setSkillViewMode("preview")}
+                            className={`rounded-md px-2 py-0.5 transition-colors ${skillViewMode === "preview" ? "bg-background font-medium text-foreground shadow-2xs" : "text-muted-foreground hover:text-foreground"}`}
+                          >
+                            排版
+                          </button>
+                          <button
+                            type="button"
+                            aria-pressed={skillViewMode === "source"}
+                            onClick={() => setSkillViewMode("source")}
+                            className={`rounded-md px-2 py-0.5 transition-colors ${skillViewMode === "source" ? "bg-background font-medium text-foreground shadow-2xs" : "text-muted-foreground hover:text-foreground"}`}
+                          >
+                            源码
+                          </button>
+                        </div>
+                      )}
+                      <Button type="button" size="sm" variant="outline" className="h-8 rounded-lg bg-background px-3 text-xs font-medium" onClick={() => void handleCopyContent(selected)}>
+                        {copiedId === selected.id ? <Check className="size-3.5 text-emerald-600" /> : <Copy className="size-3.5" />}
+                        {copiedId === selected.id ? "已复制" : "复制"}
+                      </Button>
+                    </div>
                   </div>
-                </>}
-              </DialogFooter>
+                  {selected.kind === "skill" && skillViewMode === "preview" ? (
+                    <div className="creative-markdown rounded-xl bg-muted/55 p-4">
+                      <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                        {stripSkillFrontmatter(selected.content) || selected.content}
+                      </ReactMarkdown>
+                    </div>
+                  ) : (
+                    <pre className="whitespace-pre-wrap rounded-xl bg-muted/55 p-4 font-sans text-sm leading-[1.65] text-foreground select-text [overflow-wrap:anywhere]">{selected.content}</pre>
+                  )}
+                </div>
+                {deleteError && <p role="alert" className="text-sm text-destructive">{deleteError}</p>}
+                {favoriteError && <p role="alert" className="text-sm text-destructive">{favoriteError}</p>}
+              </div>
             </div>
           </div>
+
+          <DialogFooter className="flex shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-t bg-muted/40 px-5 py-3 sm:justify-between">
+            {confirmDelete ? (
+              <>
+                <p role="status" className="text-sm text-destructive">删除后，此条目将从创意广场移除。</p>
+                <div className="ml-auto flex flex-wrap items-center gap-2">
+                  <Button variant="outline" size="sm" className="h-9 rounded-lg bg-background px-3.5" disabled={removing} onClick={() => { setConfirmDelete(false); setDeleteError(""); }}>取消删除</Button>
+                  <Button variant="destructive" size="sm" className="h-9 rounded-lg px-3.5" disabled={removing} onClick={() => void remove(selected)}>{removing ? "正在删除…" : "确认删除"}</Button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center gap-2">
+                  {(selected.kind === "prompt" ? ["gallery", "agent", "canvas"] as const : ["agent"] as const).map((mode) => (
+                    <Button
+                      key={mode}
+                      size="sm"
+                      variant={selected.kind === "prompt" ? "outline" : "default"}
+                      className={selected.kind === "prompt" ? "h-9 rounded-lg bg-background px-3.5" : "h-9 rounded-lg px-3.5"}
+                      asChild
+                    >
+                      <Link href={`/image/?mode=${mode}&creative=${selected.id}`}>
+                        {selected.kind === "skill" ? "应用到 Agent 对话" : targets[mode]}
+                      </Link>
+                    </Button>
+                  ))}
+                </div>
+                <div className="ml-auto flex flex-wrap items-center gap-2">
+                  {(selected.can_manage ?? isAdmin) && (
+                    <Button size="sm" variant="outline" className="h-9 rounded-lg bg-background px-3.5" onClick={() => { setEditing(selected); setSelected(null); }}>编辑</Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className={`h-9 rounded-lg bg-background px-3.5 ${selected.is_favorite ? "border-amber-400/70 text-amber-700 dark:text-amber-300" : ""}`}
+                    aria-pressed={selected.is_favorite}
+                    disabled={pendingFavorites.includes(selected.id)}
+                    onClick={() => void toggleFavorite(selected)}
+                  >
+                    <Star aria-hidden="true" className={selected.is_favorite ? "fill-amber-400 text-amber-500 dark:text-amber-400" : ""} />
+                    {selected.is_favorite ? "取消收藏" : "收藏"}
+                  </Button>
+                  {(selected.can_manage ?? isAdmin) && (
+                    <Button size="sm" variant="outline" className="h-9 rounded-lg bg-background px-3.5 text-destructive hover:bg-destructive/10 hover:text-destructive" onClick={() => setConfirmDelete(true)}>删除</Button>
+                  )}
+                </div>
+              </>
+            )}
+          </DialogFooter>
         </DialogContent>
       </Dialog>}
 
