@@ -10,11 +10,13 @@ from services.storage.base import StorageBackend
 class JSONStorageBackend(StorageBackend):
     """本地 JSON 文件存储后端"""
 
-    def __init__(self, file_path: Path, auth_keys_path: Path | None = None):
+    def __init__(self, file_path: Path, auth_keys_path: Path | None = None, auth_sessions_path: Path | None = None):
         self.file_path = file_path
         self.auth_keys_path = auth_keys_path or file_path.with_name("auth_keys.json")
+        self.auth_sessions_path = auth_sessions_path or file_path.with_name("auth_sessions.json")
         self.file_path.parent.mkdir(parents=True, exist_ok=True)
         self.auth_keys_path.parent.mkdir(parents=True, exist_ok=True)
+        self.auth_sessions_path.parent.mkdir(parents=True, exist_ok=True)
 
     @staticmethod
     def _load_json_list(file_path: Path) -> list[dict[str, Any]]:
@@ -59,6 +61,26 @@ class JSONStorageBackend(StorageBackend):
         self.auth_keys_path.parent.mkdir(parents=True, exist_ok=True)
         self.auth_keys_path.write_text(
             json.dumps({"items": auth_keys}, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+    def load_auth_sessions(self) -> list[dict[str, Any]]:
+        """从 JSON 文件加载网页登录会话数据"""
+        if not self.auth_sessions_path.exists():
+            return []
+        try:
+            data = json.loads(self.auth_sessions_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, Exception):
+            return []
+        if isinstance(data, dict):
+            data = data.get("items")
+        return data if isinstance(data, list) else []
+
+    def save_auth_sessions(self, sessions: list[dict[str, Any]]) -> None:
+        """保存网页登录会话数据到 JSON 文件"""
+        self.auth_sessions_path.parent.mkdir(parents=True, exist_ok=True)
+        self.auth_sessions_path.write_text(
+            json.dumps({"items": sessions}, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
 

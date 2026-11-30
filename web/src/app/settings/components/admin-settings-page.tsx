@@ -2,7 +2,9 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import type { StoredAuthSession } from "@/store/auth";
 
+import { AccountSettingsCard } from "./account-settings-card";
 import { ApiDocsCard } from "./api-docs-card";
 import { GallerySettingsCard } from "./gallery-settings-card";
 import { SettingsHeader } from "./settings-header";
@@ -22,7 +24,7 @@ const settingsTabs = [
   { value: "basic", title: "基础与模型" },
   { value: "workspace", title: "工作台" },
   { value: "chat", title: "独立对话" },
-  { value: "keys", title: "用户与密钥" },
+  { value: "keys", title: "账号管理" },
   { value: "api-docs", title: "接口接入" },
   { value: "system", title: "系统维护" },
   { value: "network", title: "网络与代理" },
@@ -80,7 +82,15 @@ function SettingsDataController({ loadAccountSources }: { loadAccountSources: bo
   return null;
 }
 
-export default function AdminSettingsPageContent({ owner }: { owner: string }) {
+export default function AdminSettingsPageContent({
+  owner,
+  session,
+  onSessionChange,
+}: {
+  owner: string;
+  session: StoredAuthSession;
+  onSessionChange: (session: StoredAuthSession) => void;
+}) {
   const [advancedSourcesOpen, setAdvancedSourcesOpen] = useState(false);
   return (
     <div className="admin-page min-w-0">
@@ -134,7 +144,10 @@ export default function AdminSettingsPageContent({ owner }: { owner: string }) {
           </div>
         </TabsContent>
         <TabsContent value="keys">
-          <UserKeysCard />
+          <div className="space-y-6">
+            <UserKeysCard session={session} />
+            <AccountSettingsCard session={session} onSessionChange={onSessionChange} />
+          </div>
         </TabsContent>
         <TabsContent value="canvas">
           <ThirdPartyAppsCard />

@@ -3,7 +3,7 @@
 import { Suspense, useEffect, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { getValidatedAuthSession } from "@/lib/auth-session";
-import type { StoredAuthSession } from "@/store/auth";
+import { getSessionOwner, type StoredAuthSession } from "@/store/auth";
 
 function PersistentImageWorkspaceInner() {
   const pathname = usePathname();
@@ -126,7 +126,7 @@ function PersistentImageWorkspaceInner() {
       }
       if (event.data?.type === "account-pool-ready") {
         frame.current?.contentWindow?.postMessage(
-          { type: "account-pool-session", key: session.key, owner: `${session.role}:${session.subjectId}` },
+          { type: "account-pool-session", key: session.key, owner: getSessionOwner(session) },
           window.location.origin
         );
       }
@@ -162,7 +162,7 @@ function PersistentImageWorkspaceInner() {
   }, [session, hasVisitedImage, currentMode, isImageRoute, ready, router]);
 
   const sessionKey = session?.key;
-  const sessionOwner = session ? `${session.role}:${session.subjectId}` : "";
+  const sessionOwner = getSessionOwner(session);
   const lastOwnerRef = useRef<string>("");
 
   // 登录账号切换时强制重置工作台 iframe，彻底隔离内存 Zustand 状态与请求控制器。

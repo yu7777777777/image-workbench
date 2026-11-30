@@ -12,11 +12,10 @@ import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import webConfig from "@/constants/common-env";
-import { fetchThirdPartyApps, updateSelfProfile, type ThirdPartyAppsSettings } from "@/lib/api";
+import { fetchThirdPartyApps, logoutSession, rotateSelfApiKey, updateSelfProfile, type ThirdPartyAppsSettings } from "@/lib/api";
 import { getValidatedAuthSession } from "@/lib/auth-session";
-import { maskSecretKey } from "@/lib/mask-secret";
-import { clearStoredAuthSession, setStoredAuthSession, type StoredAuthSession } from "@/store/auth";
-import { BookOpen, Bug, Check, Copy, Database, Eye, EyeOff, GalleryHorizontal, Images, KeyRound, LayoutGrid, Library, List, LoaderCircle, LogOut, MessageCircle, Settings, ShieldCheck, Sparkles, User } from "lucide-react";
+import { clearStoredAuthSession, getRoleLabel, setStoredAuthSession, type StoredAuthSession } from "@/store/auth";
+import { BookOpen, Bug, Check, Copy, Database, GalleryHorizontal, Images, KeyRound, LayoutGrid, Library, List, LoaderCircle, LogOut, MessageCircle, RefreshCw, Settings, Sparkles, User } from "lucide-react";
 import { toast } from "sonner";
 
 const workspaceItems = [
@@ -61,12 +60,13 @@ function TopNavInner() {
   const [isKeyDialogOpen, setIsKeyDialogOpen] = useState(false);
   const [isApiDocsDialogOpen, setIsApiDocsDialogOpen] = useState(false);
 
-  const [oldKey, setOldKey] = useState("");
-  const [newKey, setNewKey] = useState("");
-  const [confirmKey, setConfirmKey] = useState("");
-  const [isSubmittingKey, setIsSubmittingKey] = useState(false);
+  const [oldPassword, setOldPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [isSubmittingPassword, setIsSubmittingPassword] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
-  const [showDialogApiKey, setShowDialogApiKey] = useState(false);
+  const [generatedApiKey, setGeneratedApiKey] = useState("");
+  const [isRotatingApiKey, setIsRotatingApiKey] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -122,6 +122,11 @@ function TopNavInner() {
   }, [session]);
 
   const handleLogout = async () => {
+    try {
+      await logoutSession();
+    } catch {
+      // 忽略网络错误，始终清理本地会话。
+    }
     await clearStoredAuthSession();
     router.replace("/login");
   };
@@ -137,50 +142,81 @@ function TopNavInner() {
     }
   };
 
-  const handleKeyChangeSubmit = async (e: React.FormEvent) => {
+  const handleRotateDialogApiKey = async () => {
+    if (!session || isRotatingApiKey) return;
+    setIsRotatingApiKey(true);
+    try {
+      const res = await rotateSelfApiKey();
+      setGeneratedApiKey(res.key);
+      const updatedSession: StoredAuthSession = {
+        ...session,
+        hasApiKey: true,
+        apiKeyPrefix: res.item.api_key_prefix || session.apiKeyPrefix,
+      };
+      await setStoredAuthSession(updatedSession);
+      setSession(updatedSession);
+      toast.success("个人 API Key 已生成，请立即复制保存");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "生成 API Key 失败");
+    } finally {
+      setIsRotatingApiKey(false);
+    }
+  };
+
+  const handlePasswordChangeSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!oldKey.trim()) {
-      toast.error("请输入当前旧密钥");
+    if (!session) return;
+    const isPasswordMode = session.hasPassword;
+    if (!oldPassword) {
+      toast.error(isPasswordMode ? "请输入当前密码" : "请输入当前旧密钥");
       return;
     }
-    if (!newKey.trim()) {
-      toast.error("请输入新密钥");
+    if (!newPassword) {
+      toast.error(isPasswordMode ? "请输入新密码" : "请输入新密钥");
       return;
     }
-    if (newKey.trim().length < 6) {
+    if (!isPasswordMode && newPassword.length < 6) {
       toast.error("新密钥长度至少 6 位");
       return;
     }
-    if (newKey.trim() !== confirmKey.trim()) {
-      toast.error("两次输入的新密钥不一致");
+    if (newPassword !== confirmPassword) {
+      toast.error(isPasswordMode ? "两次输入的新密码不一致" : "两次输入的新密钥不一致");
       return;
     }
-    if (oldKey.trim() === newKey.trim()) {
-      toast.error("新密钥不能与旧密钥相同");
+    if (oldPassword === newPassword) {
+      toast.error(isPasswordMode ? "新密码不能与当前密码相同" : "新密钥不能与旧密钥相同");
       return;
     }
 
-    setIsSubmittingKey(true);
+    setIsSubmittingPassword(true);
     try {
-      const res = await updateSelfProfile({
-        old_key: oldKey.trim(),
-        new_key: newKey.trim(),
-      });
-      if (res.success && session) {
-        const nextKey = res.new_key || newKey.trim();
-        const updatedSession: StoredAuthSession = { ...session, key: nextKey };
-        await setStoredAuthSession(updatedSession);
-        setSession(updatedSession);
-        toast.success("密钥修改成功，已自动生效！");
-        setIsKeyDialogOpen(false);
-        setOldKey("");
-        setNewKey("");
-        setConfirmKey("");
+      if (isPasswordMode) {
+        await updateSelfProfile({
+          old_password: oldPassword,
+          new_password: newPassword,
+        });
+        toast.success("密码修改成功，其他设备已自动下线");
+      } else {
+        const res = await updateSelfProfile({
+          old_key: oldPassword.trim(),
+          new_key: newPassword.trim(),
+        });
+        if (res.success) {
+          const nextKey = res.new_key || newPassword.trim();
+          const updatedSession: StoredAuthSession = { ...session, key: nextKey };
+          await setStoredAuthSession(updatedSession);
+          setSession(updatedSession);
+          toast.success("密钥修改成功，已自动生效！");
+        }
       }
+      setIsKeyDialogOpen(false);
+      setOldPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "修改密钥失败");
+      toast.error(err instanceof Error ? err.message : (isPasswordMode ? "修改密码失败" : "修改密钥失败"));
     } finally {
-      setIsSubmittingKey(false);
+      setIsSubmittingPassword(false);
     }
   };
 
@@ -189,8 +225,8 @@ function TopNavInner() {
   }
 
   const managementItems = session.role === "admin" ? [...adminItems, settingsItem] : [settingsItem];
-  const roleLabel = session.role === "admin" ? "管理员" : "普通用户";
-  const displayName = session.name.trim() || roleLabel;
+  const roleLabel = getRoleLabel(session);
+  const displayName = session.name.trim() || session.username || roleLabel;
   const baseUrl = webConfig.apiUrl.replace(/\/$/, "") || window.location.origin;
   const canvas = thirdPartyApps?.infinite_canvas;
   const canvasHref = canvas?.enabled && canvas.url.trim() ? buildThirdPartyHref(canvas.url, baseUrl, session.key) : "";
@@ -299,7 +335,9 @@ function TopNavInner() {
             <PopoverContent align="end" side="right" sideOffset={10} collisionPadding={8} className="w-56 rounded-2xl p-2 shadow-xl">
               <div className="border-b border-stone-100 px-2.5 py-2 dark:border-white/10">
                 <p className="text-xs font-semibold text-stone-900 dark:text-stone-100 truncate">{displayName}</p>
-                <p className="mt-0.5 text-[11px] text-stone-400">{roleLabel} 账户</p>
+                <p className="mt-0.5 text-[11px] text-stone-400 truncate">
+                  {session.username ? `@${session.username} · ` : ""}{roleLabel}
+                </p>
               </div>
               <div className="py-1 space-y-0.5">
                 <Link
@@ -319,7 +357,7 @@ function TopNavInner() {
                   className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-xs font-medium text-stone-700 hover:bg-stone-100 dark:text-stone-200 dark:hover:bg-white/10 transition-colors"
                 >
                   <KeyRound className="size-3.5 text-stone-500" />
-                  修改个人密钥
+                  {session.hasPassword ? "修改密码" : "修改个人密钥"}
                 </button>
                 <button
                   type="button"
@@ -385,50 +423,58 @@ function TopNavInner() {
         </DialogContent>
       </Dialog>
 
-      {/* 修改个人密钥弹窗 */}
+      {/* 修改密码 / 旧密钥弹窗 */}
       <Dialog open={isKeyDialogOpen} onOpenChange={setIsKeyDialogOpen}>
         <DialogContent showCloseButton={false} className="rounded-2xl p-6 sm:max-w-md">
           <DialogHeader className="gap-2">
             <DialogTitle className="flex items-center gap-2">
               <KeyRound className="size-5 text-amber-500" />
-              修改个人密钥
+              {session.hasPassword ? "修改登录密码" : "修改个人密钥"}
             </DialogTitle>
             <DialogDescription className="text-sm leading-6">
-              更新您的登录与 API 调用密钥。修改成功后将自动使用新密钥保持登录。
+              {session.hasPassword
+                ? "修改成功后当前浏览器保持登录，其他设备将需要重新登录。"
+                : "更新您的旧登录密钥。修改成功后将自动使用新密钥保持登录。"}
             </DialogDescription>
           </DialogHeader>
-          <form onSubmit={handleKeyChangeSubmit} className="space-y-4 pt-2">
+          <form onSubmit={handlePasswordChangeSubmit} className="space-y-4 pt-2">
             <div className="space-y-1.5">
-              <label className="text-xs font-medium text-stone-600 dark:text-stone-400">当前旧密钥</label>
+              <label className="text-xs font-medium text-stone-600 dark:text-stone-400">
+                {session.hasPassword ? "当前密码" : "当前旧密钥"}
+              </label>
               <Input
                 type="password"
-                value={oldKey}
-                onChange={(e) => setOldKey(e.target.value)}
-                placeholder="请输入当前正在使用的旧密钥"
+                value={oldPassword}
+                onChange={(e) => setOldPassword(e.target.value)}
+                placeholder={session.hasPassword ? "请输入当前登录密码" : "请输入当前正在使用的旧密钥"}
                 className="h-10 rounded-xl"
                 autoComplete="current-password"
                 required
               />
             </div>
             <div className="space-y-1.5">
-              <label className="text-xs font-medium text-stone-600 dark:text-stone-400">新密钥</label>
+              <label className="text-xs font-medium text-stone-600 dark:text-stone-400">
+                {session.hasPassword ? "新密码" : "新密钥"}
+              </label>
               <Input
                 type="password"
-                value={newKey}
-                onChange={(e) => setNewKey(e.target.value)}
-                placeholder="至少 6 位的新密钥"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder={session.hasPassword ? "请输入新密码" : "至少 6 位的新密钥"}
                 className="h-10 rounded-xl"
                 autoComplete="new-password"
                 required
               />
             </div>
             <div className="space-y-1.5">
-              <label className="text-xs font-medium text-stone-600 dark:text-stone-400">确认新密钥</label>
+              <label className="text-xs font-medium text-stone-600 dark:text-stone-400">
+                {session.hasPassword ? "确认新密码" : "确认新密钥"}
+              </label>
               <Input
                 type="password"
-                value={confirmKey}
-                onChange={(e) => setConfirmKey(e.target.value)}
-                placeholder="请再次输入新密钥"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder={session.hasPassword ? "请再次输入新密码" : "请再次输入新密钥"}
                 className="h-10 rounded-xl"
                 autoComplete="new-password"
                 required
@@ -441,20 +487,20 @@ function TopNavInner() {
                 className="rounded-xl border-stone-200"
                 onClick={() => {
                   setIsKeyDialogOpen(false);
-                  setOldKey("");
-                  setNewKey("");
-                  setConfirmKey("");
+                  setOldPassword("");
+                  setNewPassword("");
+                  setConfirmPassword("");
                 }}
-                disabled={isSubmittingKey}
+                disabled={isSubmittingPassword}
               >
                 取消
               </Button>
               <Button
                 type="submit"
                 className="rounded-xl bg-primary text-primary-foreground hover:bg-primary/90"
-                disabled={isSubmittingKey}
+                disabled={isSubmittingPassword}
               >
-                {isSubmittingKey ? <LoaderCircle className="mr-1.5 size-4 animate-spin" /> : null}
+                {isSubmittingPassword ? <LoaderCircle className="mr-1.5 size-4 animate-spin" /> : null}
                 确认修改
               </Button>
             </DialogFooter>
@@ -467,7 +513,7 @@ function TopNavInner() {
         open={isApiDocsDialogOpen}
         onOpenChange={(open) => {
           setIsApiDocsDialogOpen(open);
-          if (!open) setShowDialogApiKey(false);
+          if (!open) setGeneratedApiKey("");
         }}
       >
         <DialogContent showCloseButton={false} className="rounded-2xl p-6 sm:max-w-lg">
@@ -477,7 +523,7 @@ function TopNavInner() {
               接口接入说明
             </DialogTitle>
             <DialogDescription className="text-sm leading-6">
-              您可以使用兼容 OpenAI 标准的客户端（如 NextChat、ChatBox 等）直接调用本站的 AI 服务。
+              您可以使用兼容 OpenAI 标准的客户端（如 NextChat、ChatBox 等）填入以下地址与个人 API Key 调用本站服务。
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 pt-2">
@@ -500,31 +546,38 @@ function TopNavInner() {
 
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2 text-xs font-medium text-stone-600 dark:text-stone-400">
-                <span>您的专属 API 密钥 (API Key)</span>
+                <span>您的个人 API Key</span>
                 <div className="flex items-center gap-3">
+                  {generatedApiKey ? (
+                    <button
+                      type="button"
+                      onClick={() => void copyToClipboard(generatedApiKey, "api-key")}
+                      className="flex items-center gap-1 text-[11px] text-emerald-600 hover:text-emerald-700"
+                    >
+                      {copiedField === "api-key" ? <Check className="size-3 text-emerald-500" /> : <Copy className="size-3" />}
+                      复制新密钥
+                    </button>
+                  ) : null}
                   <button
                     type="button"
-                    onClick={() => setShowDialogApiKey((visible) => !visible)}
-                    aria-label={showDialogApiKey ? "隐藏密钥" : "显示密钥"}
-                    aria-pressed={showDialogApiKey}
-                    className="flex items-center gap-1 text-[11px] text-stone-500 hover:text-stone-800 dark:hover:text-stone-200"
+                    onClick={() => void handleRotateDialogApiKey()}
+                    disabled={isRotatingApiKey}
+                    className="flex items-center gap-1 text-[11px] text-primary hover:underline disabled:opacity-50"
                   >
-                    {showDialogApiKey ? <EyeOff className="size-3" /> : <Eye className="size-3" />}
-                    {showDialogApiKey ? "隐藏密钥" : "显示密钥"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void copyToClipboard(session?.key || "", "api-key")}
-                    className="flex items-center gap-1 text-[11px] text-stone-500 hover:text-stone-800 dark:hover:text-stone-200"
-                  >
-                    {copiedField === "api-key" ? <Check className="size-3 text-emerald-500" /> : <Copy className="size-3" />}
-                    复制密钥
+                    {isRotatingApiKey ? <LoaderCircle className="size-3 animate-spin" /> : <RefreshCw className="size-3" />}
+                    {session.hasApiKey ? "重置密钥" : "生成密钥"}
                   </button>
                 </div>
               </div>
-              <div className="rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 font-mono text-xs text-stone-800 dark:border-white/10 dark:bg-stone-900/50 dark:text-stone-200 truncate">
-                {showDialogApiKey ? session?.key : maskSecretKey(session?.key || "")}
-              </div>
+              {generatedApiKey ? (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 font-mono text-xs text-emerald-900 break-all">
+                  {generatedApiKey}
+                </div>
+              ) : (
+                <div className="rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 font-mono text-xs text-stone-700 dark:border-white/10 dark:bg-stone-900/50 dark:text-stone-300 truncate">
+                  {session.hasApiKey ? (session.apiKeyPrefix || "已配置（仅生成时展示完整明文）") : "尚未生成，点击右上角「生成密钥」即可创建"}
+                </div>
+              )}
             </div>
 
             <div className="space-y-1.5">

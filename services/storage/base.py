@@ -27,6 +27,14 @@ class StorageBackend(ABC):
         """保存所有鉴权密钥数据"""
         pass
 
+    def load_auth_sessions(self) -> list[dict[str, Any]]:
+        """加载所有网页登录会话数据"""
+        return []
+
+    def save_auth_sessions(self, sessions: list[dict[str, Any]]) -> None:
+        """保存所有网页登录会话数据"""
+        return None
+
     @abstractmethod
     def health_check(self) -> dict[str, Any]:
         """健康检查，返回存储后端状态"""
