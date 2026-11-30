@@ -397,11 +397,12 @@ class ChatCompletionCacheTests(unittest.TestCase):
 
         self.assertEqual("".join(deltas), 'print("hello")')
 
-    def test_responses_tools_add_honest_no_tool_guard(self) -> None:
+    def test_responses_disabled_function_tools_add_honest_no_tool_guard(self) -> None:
         model, messages = openai_v1_response.text_response_parts({
             "model": "auto",
             "input": "run echo hi",
             "tools": [{"type": "function", "name": "shell"}],
+            "tool_choice": "none",
         })
 
         self.assertEqual(model, "auto")

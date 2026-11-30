@@ -113,7 +113,7 @@ def build_request(body: dict[str, Any]) -> ConversationRequest:
 
 def handle(body: dict[str, Any]) -> dict[str, Any] | Iterator[dict[str, Any]]:
     request = build_request(body)
-    outputs = stream_image_outputs_with_pool(request)
+    outputs = stream_image_outputs_with_pool(request, report_failed_slots=True)
     if body.get("stream"):
         return stream_image_chunks(outputs)
     result = collect_image_outputs(outputs)

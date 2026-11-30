@@ -6,6 +6,7 @@ from unittest import mock
 
 from services.config import config
 from services.openai_backend_api import OpenAIBackendAPI
+from services.protocol import conversation
 from services.protocol.conversation import ImageOutput, extract_conversation_ids
 from services.protocol.openai_v1_response import stream_image_response
 
@@ -47,6 +48,27 @@ class FakeBackend(OpenAIBackendAPI):
 
     def _get_attachment_download_url(self, conversation_id: str, attachment_id: str) -> str:
         return self.sediment_urls.get(attachment_id, "")
+
+
+def test_images_endpoints_keep_results_and_report_failed_slots(monkeypatch):
+    monkeypatch.setattr(config, "data", {**config.data, "image_parallel_generation": True, "image_task_concurrency": 2})
+
+    def generate(request, index, total):
+        if index in (1, 2):
+            raise RuntimeError("bootstrap failed: status=403, body=<html>upstream</html>")
+        return [ImageOutput(kind="result", model=request.model, index=index, total=total,
+                            data=[{"url": f"https://example.invalid/image-{index}.png"}])]
+
+    monkeypatch.setattr(conversation, "_generate_single_image", generate)
+    request = conversation.ConversationRequest(prompt="test", model="gpt-image-2", n=4)
+    outputs = list(conversation.stream_image_outputs_with_pool(request, report_failed_slots=True))
+    events = list(conversation.stream_image_chunks(outputs))
+    assert [event["index"] for event in events if event["object"] == "image.generation.result"] == [3, 4]
+    assert [event["index"] for event in events if event["object"] == "image.generation.failed"] == [1, 2]
+    response = conversation.collect_image_outputs(outputs)
+    assert len(response["data"]) == 2
+    assert [failure["index"] for failure in response["failed_requests"]] == [1, 2]
+    assert all("<html>" not in failure["message"] for failure in response["failed_requests"])
 
 
 class MultiImageResultTests(unittest.TestCase):

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import time
 import unittest
@@ -49,7 +50,8 @@ class ConfigAuthKeySetterTests(unittest.TestCase):
         return ConfigStore(path)
 
     def test_setter_persists_to_disk(self):
-        with tempfile.TemporaryDirectory() as tmp_dir:
+        with tempfile.TemporaryDirectory() as tmp_dir, mock.patch.dict(os.environ):
+            os.environ.pop("CHATGPT2API_AUTH_KEY", None)
             store = self._make_store(tmp_dir)
             store.auth_key = "new-key-123"
             self.assertEqual(store.auth_key, "new-key-123")
@@ -161,8 +163,11 @@ class TimeoutTaskFieldsTests(unittest.TestCase):
                 service._tasks[key]["conversation_id"] = "conv-3"
                 service._tasks[key]["account_token"] = "tok-old"
 
-            with mock.patch("services.account_service.account_service") as acct, \
-                    mock.patch("services.openai_backend_api.OpenAIBackendAPI") as backend_cls:
+            with (
+                mock.patch("services.account_service.account_service") as acct,
+                mock.patch("services.openai_backend_api.OpenAIBackendAPI") as backend_cls,
+                mock.patch("services.protocol.conversation.save_image_bytes", return_value="http://local.test/images/resumed.png") as save_image,
+            ):
                 acct.resolve_access_token.return_value = "tok-new"
                 acct.get_account.return_value = {"access_token": "tok-new"}
                 backend = backend_cls.return_value
@@ -175,6 +180,7 @@ class TimeoutTaskFieldsTests(unittest.TestCase):
 
                 backend_cls.assert_called_once_with(access_token="tok-new")
                 backend._poll_image_results.assert_called_once_with("conv-3", 30.0)
+                save_image.assert_called_once_with(b"png", "")
             self.assertTrue(task.get("data"))
 
 

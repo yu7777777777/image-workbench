@@ -452,6 +452,11 @@ class ImageOutput:
             })
             chunk.pop("progress_text", None)
             chunk.pop("upstream_event_type", None)
+        elif self.kind == "failure":
+            chunk["object"] = "image.generation.failed"
+            chunk["message"] = self.text
+            chunk.pop("progress_text", None)
+            chunk.pop("upstream_event_type", None)
         elif self.kind == "result":
             chunk.update({
                 "object": "image.generation.result",
@@ -1933,7 +1938,9 @@ def _generate_single_image(
                 backend.close()
 
 
-def stream_image_outputs_with_pool(request: ConversationRequest) -> Iterator[ImageOutput]:
+def stream_image_outputs_with_pool(
+    request: ConversationRequest, *, report_failed_slots: bool = False,
+) -> Iterator[ImageOutput]:
     """根据主开关串行或有限并行生成图片，保留结果顺序和部分成功语义。"""
     if not is_supported_image_model(request.model):
         raise ImageGenerationError("unsupported image model,supported models: " + ", ".join(sorted(IMAGE_MODELS)))
@@ -2012,6 +2019,11 @@ def stream_image_outputs_with_pool(request: ConversationRequest) -> Iterator[Ima
                     "failed_index": index,
                     "error": str(errors[index])[:200],
                 })
+                if report_failed_slots:
+                    yield ImageOutput(
+                        kind="failure", model=request.model, index=index, total=request.n,
+                        text=public_image_error_message(str(errors[index])),
+                    )
 
     if not emitted:
         if not last_error:
@@ -2029,6 +2041,7 @@ def collect_image_outputs(outputs: Iterable[ImageOutput]) -> dict[str, Any]:
     data: list[dict[str, Any]] = []
     message = ""
     progress_parts: list[str] = []
+    failures: list[dict[str, Any]] = []
     account_email = ""
     for output in outputs:
         created = created or output.created
@@ -2040,8 +2053,12 @@ def collect_image_outputs(outputs: Iterable[ImageOutput]) -> dict[str, Any]:
             message = output.text
         elif output.kind == "result":
             data.extend(output.data)
+        elif output.kind == "failure":
+            failures.append({"index": output.index, "message": output.text})
 
     result: dict[str, Any] = {"created": created or int(time.time()), "data": data}
+    if failures:
+        result["failed_requests"] = failures
     if not data:
         text = message or "".join(progress_parts).strip()
         if text:

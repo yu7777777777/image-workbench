@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 
 from curl_cffi import requests
 from fastapi import HTTPException
+from services.protocol.error_response import public_upstream_error_message
 from services.proxy_service import proxy_settings
 from utils.log import logger
 
@@ -227,7 +228,7 @@ def sse_json_stream(items) -> Iterator[str]:
             "error": str(exc),
         })
         error = exc.to_openai_error() if hasattr(exc, "to_openai_error") else {
-            "error": {"message": str(exc), "type": exc.__class__.__name__}
+            "error": {"message": public_upstream_error_message(str(exc)), "type": exc.__class__.__name__}
         }
         yield f"data: {json.dumps(error, ensure_ascii=False)}\n\n"
     yield "data: [DONE]\n\n"
@@ -245,7 +246,7 @@ def anthropic_sse_stream(items) -> Iterator[str]:
             "error_type": exc.__class__.__name__,
             "error": str(exc),
         })
-        error = {"type": "error", "error": {"type": exc.__class__.__name__, "message": str(exc)}}
+        error = {"type": "error", "error": {"type": exc.__class__.__name__, "message": public_upstream_error_message(str(exc))}}
         yield "event: error\n"
         yield f"data: {json.dumps(error, ensure_ascii=False)}\n\n"
 

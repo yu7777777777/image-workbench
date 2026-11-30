@@ -4,6 +4,7 @@ import { DEFAULT_PARAMS } from '../types'
 import {
   getAgentAssistantBlocks,
   getAgentAssistantCopyContent,
+  getAgentRequestErrorText,
   getRoundTaskSlots,
   type AgentAssistantBlock,
 } from './agentAssistantBlocks'
@@ -304,4 +305,10 @@ describe('agent assistant blocks', () => {
     expect(getAgentAssistantCopyContent('回退文本', mixedBlocks)).toBe('第一段\n\n第二段')
     expect(getAgentAssistantCopyContent('保留原始格式', [{ type: 'text', key: 'text:fallback' }])).toBe('保留原始格式')
   })
+})
+
+it('keeps upstream HTML out of saved Agent error messages', () => {
+  expect(getAgentRequestErrorText('请求失败：bootstrap failed: status=403, body=<html><style>CSS</style></html>'))
+    .toBe('上游服务暂时拒绝了请求，请稍后重试。')
+  expect(getAgentRequestErrorText('请求失败：账号额度不足')).toBe('账号额度不足')
 })

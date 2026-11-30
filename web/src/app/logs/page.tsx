@@ -46,6 +46,7 @@ function getStatus(item: SystemLog) {
   const status = item.detail?.status;
   if (status === "success") return "成功";
   if (status === "failed") return "失败";
+  if (status === "partial") return "部分成功";
   return "-";
 }
 
@@ -243,7 +244,7 @@ function LogsContent() {
                       {isCallLog ? <TableCell>{formatDuration(item)}</TableCell> : null}
                       {isCallLog ? (
                         <TableCell>
-                          <Badge variant={item.detail?.status === "failed" ? "danger" : "success"} className="rounded-md">
+                          <Badge variant={item.detail?.status === "failed" ? "danger" : item.detail?.status === "partial" ? "warning" : "success"} className="rounded-md">
                             {getStatus(item)}
                           </Badge>
                         </TableCell>

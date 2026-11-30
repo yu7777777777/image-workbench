@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta
+import json
 
-from services.log_service import LogService
+from services.log_service import LogService, _protocol_error_response
+from utils.helper import sse_json_stream
 
 
 def test_cleanup_before_removes_only_old_account_logs(tmp_path):
@@ -12,3 +14,46 @@ def test_cleanup_before_removes_only_old_account_logs(tmp_path):
     service.path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     assert service.cleanup_before(30) == {"removed": 1}
     assert [item["summary"] for item in service.list(limit=10)] == ["keep-call"]
+
+
+def test_timezone_migration_converts_legacy_rows_without_shifting_new_rows(tmp_path):
+    service = LogService(tmp_path / "logs.jsonl")
+    legacy = {
+        "time": "2026-11-30 03:31:20",
+        "type": "call",
+        "summary": "legacy UTC",
+        "detail": {"started_at": "2026-11-30 03:31:05", "ended_at": "2026-11-30 03:31:20"},
+    }
+    service.path.write_text(json.dumps(legacy) + "\n", encoding="utf-8")
+    local_detail = {"started_at": "2026-11-30 11:31:05", "ended_at": "2026-11-30 11:31:20"}
+    service.add("call", "new local", local_detail)
+    written = json.loads(service.path.read_text(encoding="utf-8").splitlines()[-1])
+    first_read = service.list()
+    assert first_read[0]["time"] == written["time"]
+    assert first_read[0]["detail"] == local_detail
+    assert first_read[1]["time"] == "2026-11-30 11:31:20"
+    assert first_read[1]["detail"] == local_detail
+    assert all("_time_is_local" not in row for row in first_read)
+
+    # A restart before the migration marker is written can safely retry.
+    (tmp_path / ".logs_timezone_migrated").unlink()
+    assert LogService(service.path).list() == first_read
+
+
+def test_upstream_html_is_kept_out_of_api_error_responses():
+    raw = "bootstrap failed: status=403, body=<html><style>body{display:none}</style></html>"
+    exc = RuntimeError(raw)
+    response = _protocol_error_response(exc, 502, "openai")
+    expected = "上游服务暂时拒绝了请求，请稍后重试。"
+    assert json.loads(response.body)["error"]["message"] == expected
+
+    def broken_stream():
+        yield {"type": "response.created"}
+        raise exc
+
+    events = list(sse_json_stream(broken_stream()))
+    message = next(json.loads(event[6:])["error"]["message"] for event in events if '"error"' in event)
+    assert message == expected
+    assert all("<style>" not in event for event in events)
+    assert json.loads(_protocol_error_response(RuntimeError("provider quota exhausted"), 502, "openai").body
+                      )["error"]["message"] == "provider quota exhausted"
