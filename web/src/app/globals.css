@@ -369,11 +369,16 @@ body:has(.image-workspace-active) {
     flex: 1 1 auto;
     min-width: 0;
     flex-direction: row;
-    justify-content: center;
+    justify-content: safe center;
     gap: 2px;
     padding-block: 0;
     overflow-x: auto;
     overflow-y: hidden;
+    scrollbar-width: none;
+  }
+
+  .workspace-rail-links::-webkit-scrollbar {
+    display: none;
   }
 
   .workspace-rail-divider {

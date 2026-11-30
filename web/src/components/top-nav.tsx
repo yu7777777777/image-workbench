@@ -15,7 +15,7 @@ import webConfig from "@/constants/common-env";
 import { fetchThirdPartyApps, logoutSession, rotateSelfApiKey, updateSelfProfile, type ThirdPartyAppsSettings } from "@/lib/api";
 import { getValidatedAuthSession } from "@/lib/auth-session";
 import { clearStoredAuthSession, getRoleLabel, setStoredAuthSession, type StoredAuthSession } from "@/store/auth";
-import { BookOpen, Bug, Check, Copy, Database, GalleryHorizontal, Images, KeyRound, LayoutGrid, Library, List, LoaderCircle, LogOut, MessageCircle, RefreshCw, Settings, Sparkles, User } from "lucide-react";
+import { BookOpen, Bug, Check, Copy, Database, GalleryHorizontal, Images, KeyRound, LayoutGrid, Library, List, LoaderCircle, LogOut, Menu, MessageCircle, RefreshCw, Settings, Sparkles, User } from "lucide-react";
 import { toast } from "sonner";
 
 const workspaceItems = [
@@ -23,10 +23,10 @@ const workspaceItems = [
   { href: "/image?mode=agent", label: "Agent", icon: Sparkles },
   { href: "/image?mode=canvas", label: "画布", icon: LayoutGrid },
   { href: "/chat", label: "对话", icon: MessageCircle },
+  { href: "/creative", label: "创意广场", icon: Library },
 ];
 
 const adminItems = [
-  { href: "/creative", label: "创意广场", icon: Library },
   { href: "/accounts", label: "号池管理", icon: Database },
   { href: "/image-manager", label: "图片管理", icon: GalleryHorizontal },
   { href: "/logs", label: "日志管理", icon: List },
@@ -261,6 +261,7 @@ function TopNavInner() {
       <header className="workspace-nav-rail">
         <Sheet>
           <SheetTrigger className="workspace-nav-trigger fish-logo-trigger" aria-label="打开详细导航">
+            <Menu aria-hidden="true" className="size-4 shrink-0 text-muted-foreground md:hidden" />
             <FishLogo className="w-9" />
           </SheetTrigger>
           <SheetContent side="left" overlayClassName="bg-black/20" className="workspace-nav-sheet w-[min(252px,calc(100vw-1.5rem))] gap-0 p-4 data-[state=closed]:duration-150 data-[state=open]:duration-200 sm:max-w-none">

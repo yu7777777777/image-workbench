@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { Library, Plus, Search, Star } from "lucide-react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import { Check, Copy, Library, Plus, Search, Star, Tag, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -10,7 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { httpRequest } from "@/lib/request";
 import { useAuthGuard } from "@/lib/use-auth-guard";
-import { CreativeExampleGallery, CreativeExampleInput, CreativeImage, type EditableExample } from "./creative-images";
+import { CreativeExampleGallery, CreativeExampleInput, CreativeImage, prepareExampleUploadData, type EditableExample } from "./creative-images";
 import "./creative.css";
 
 const categories = { prompt: "生图提示词", skill: "Agent 生图技能" } as const;
@@ -19,21 +21,41 @@ const useDescriptions = {
   prompt: "填入画廊、Agent 或画布，生成前可以继续编辑。",
   skill: "应用到当前 Agent 对话，指导它梳理需求、优化提示词或分步生图。",
 };
+const MAX_TAGS = 10;
+const MAX_TAG_LENGTH = 16;
+
 type Kind = keyof typeof useDescriptions;
-type Item = { id: string; kind: Kind; title: string; display_title: string; content: string; updated_at: string; example_ids: string[]; is_favorite: boolean };
-type Filters = { kind: keyof typeof filters; query: string; favoritesOnly: boolean };
+type Item = {
+  id: string;
+  kind: Kind;
+  title: string;
+  display_title: string;
+  content: string;
+  tags: string[];
+  updated_at: string;
+  example_ids: string[];
+  is_favorite: boolean;
+  is_mine?: boolean;
+  can_manage?: boolean;
+};
+type Filters = { kind: keyof typeof filters; query: string; favoritesOnly: boolean; tag: string };
 const targets = {
   gallery: "填入画廊",
   agent: "填入 Agent",
   canvas: "添加到画布",
 };
 
+function stripSkillFrontmatter(content: string) {
+  return content.replace(/^---[^\S\r\n]*\r?\n[\s\S]*?\r?\n---[^\S\r\n]*(?:\r?\n|$)/, "").trim();
+}
+
 function previewContent(item: Item) {
   if (item.kind !== "skill") return item.content;
-  return item.content
-    .replace(/^---[^\S\r\n]*\r?\n[\s\S]*?\r?\n---[^\S\r\n]*(?:\r?\n|$)/, "")
-    .replace(/^#{1,6}\s+/gm, "")
-    .trim();
+  return stripSkillFrontmatter(item.content).replace(/^#{1,6}\s+/gm, "").trim();
+}
+
+function normalizeTag(raw: string) {
+  return raw.trim().replace(/^#+/, "").replace(/\s+/g, " ");
 }
 
 function readFilters(storageKey: string): Filters {
@@ -45,16 +67,54 @@ function readFilters(storageKey: string): Filters {
         kind: kind === "prompt" || kind === "skill" ? kind : "all",
         query: saved.query,
         favoritesOnly: saved.favoritesOnly === true,
+        tag: typeof saved.tag === "string" ? saved.tag : "",
       };
     }
   } catch {}
-  return { kind: "all", query: "", favoritesOnly: false };
+  return { kind: "all", query: "", favoritesOnly: false, tag: "" };
+}
+
+function matchesFilters(item: Item, active: Filters) {
+  if (active.kind !== "all" && item.kind !== active.kind) return false;
+  if (active.favoritesOnly && !item.is_favorite) return false;
+  if (active.tag && !item.tags.some((tag) => tag.toLocaleLowerCase() === active.tag.toLocaleLowerCase())) return false;
+  const needle = active.query.trim().toLocaleLowerCase();
+  if (!needle) return true;
+  return (
+    item.title.toLocaleLowerCase().includes(needle) ||
+    item.content.toLocaleLowerCase().includes(needle) ||
+    item.tags.some((tag) => tag.toLocaleLowerCase().includes(needle))
+  );
+}
+
+async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {}
+  try {
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.style.position = "fixed";
+    textarea.style.opacity = "0";
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
 }
 
 export default function CreativePage() {
-  const { isCheckingAuth, session } = useAuthGuard(["admin"]);
+  const { isCheckingAuth, session } = useAuthGuard();
   if (isCheckingAuth) return <div className="admin-page text-sm text-muted-foreground" role="status">正在加载创意广场…</div>;
-  return session?.role === "admin" ? <CreativeLibrary key={session.subjectId} storageKey={`creative-filters:${session.subjectId}`} /> : null;
+  return session
+    ? <CreativeLibrary key={session.subjectId} storageKey={`creative-filters:${session.subjectId}`} isAdmin={session.role === "admin"} />
+    : null;
 }
 
 function CreativeMasonry({ items, pending, onOpen, onFavorite }: {
@@ -65,38 +125,80 @@ function CreativeMasonry({ items, pending, onOpen, onFavorite }: {
 }) {
   const grid = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    const cards = Array.from(grid.current?.querySelectorAll("article") ?? []);
-    const setHeight = (card: Element, height: number) => {
-      const slot = card.parentElement;
-      if (slot) slot.style.gridRowEnd = `span ${Math.ceil((height + 16) / 4)}`;
+    const container = grid.current;
+    if (!container) return;
+    let rafId = 0;
+
+    const measureAll = () => {
+      rafId = 0;
+      const cards = Array.from(container.querySelectorAll("article"));
+      const heights = cards.map((card) => card.getBoundingClientRect().height);
+      cards.forEach((card, index) => {
+        const slot = card.parentElement;
+        if (!slot) return;
+        const nextSpan = `span ${Math.max(1, Math.ceil((heights[index] + 16) / 4))}`;
+        if (slot.style.gridRowEnd !== nextSpan) {
+          slot.style.gridRowEnd = nextSpan;
+        }
+      });
     };
-    const heights = cards.map((card) => card.getBoundingClientRect().height);
-    const observer = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        setHeight(entry.target, entry.borderBoxSize?.[0]?.blockSize ?? entry.target.getBoundingClientRect().height);
-      }
+
+    const scheduleMeasure = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(measureAll);
+    };
+
+    measureAll();
+    const observer = new ResizeObserver(() => {
+      scheduleMeasure();
     });
-    cards.forEach((card, index) => {
-      setHeight(card, heights[index]);
-      observer.observe(card);
-    });
-    return () => observer.disconnect();
+    observer.observe(container);
+    container.querySelectorAll("article").forEach((card) => observer.observe(card));
+    return () => {
+      observer.disconnect();
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
   }, [items]);
 
   return <div ref={grid} className="creative-masonry">
     {items.map((item) => (
       <div key={item.id}>
-        <article className="relative overflow-hidden rounded-xl border bg-card shadow-xs hover:border-muted-foreground/40">
+        <article className="group relative overflow-hidden rounded-xl border bg-card shadow-xs transition-colors hover:border-muted-foreground/40">
           <button type="button" aria-label={item.display_title} onClick={() => onOpen(item)} className="block w-full text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
             {item.example_ids.length ? <>
               <CreativeImage source={{ itemId: item.id, exampleId: item.example_ids[0], revision: item.updated_at }}
                 alt="" className="block h-auto w-full" />
-              {item.example_ids.length > 1 && <span className="absolute right-2 bottom-2 rounded-full bg-black/65 px-2 py-0.5 text-xs text-white">{item.example_ids.length} 张</span>}
+              {item.example_ids.length > 1 && (
+                <span className="absolute top-2 left-2 rounded-full bg-black/65 px-2 py-0.5 text-xs text-white">
+                  {item.example_ids.length} 张
+                </span>
+              )}
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/78 via-black/45 to-transparent px-3 pt-8 pb-2.5 text-white opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
+                <p className="truncate text-xs font-medium leading-4">{item.display_title}</p>
+                {item.tags.length > 0 && (
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    {item.tags.slice(0, 2).map((tag) => (
+                      <span key={tag} className="rounded-full bg-white/20 px-1.5 py-0.5 text-[10px] leading-none text-white/95 backdrop-blur-xs">
+                        #{tag}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
             </> : (
               <div className="grid gap-2 p-4">
                 <span className="pr-10 text-xs text-muted-foreground">{categories[item.kind]}</span>
                 {item.title && <h2 className="break-words pr-9 text-base font-semibold">{item.title}</h2>}
                 <p className="line-clamp-3 text-sm leading-5 text-muted-foreground [overflow-wrap:anywhere]">{previewContent(item)}</p>
+                {item.tags.length > 0 && (
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {item.tags.slice(0, 3).map((tag) => (
+                      <span key={tag} className="rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
+                        #{tag}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </button>
@@ -115,12 +217,14 @@ function CreativeMasonry({ items, pending, onOpen, onFavorite }: {
   </div>;
 }
 
-function CreativeLibrary({ storageKey }: { storageKey: string }) {
+function CreativeLibrary({ storageKey, isAdmin }: { storageKey: string; isAdmin: boolean }) {
   const [items, setItems] = useState<Item[]>([]);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [viewFilters, setFilters] = useState(() => readFilters(storageKey));
-  const { kind: filter, query, favoritesOnly } = viewFilters;
+  const { kind: filter, query, favoritesOnly, tag: activeTag } = viewFilters;
   const [selected, setSelected] = useState<Item | null>(null);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [skillViewMode, setSkillViewMode] = useState<"preview" | "source">("preview");
   const detailTitleRef = useRef<HTMLHeadingElement>(null);
   const [editing, setEditing] = useState<Item | "new" | null>(null);
   const [removing, setRemoving] = useState(false);
@@ -129,13 +233,19 @@ function CreativeLibrary({ storageKey }: { storageKey: string }) {
   const [notice, setNotice] = useState("");
   const [favoriteError, setFavoriteError] = useState("");
   const [pendingFavorites, setPendingFavorites] = useState<string[]>([]);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const favoriteRequests = useRef(new Set<string>());
+
+  useEffect(() => {
+    setSkillViewMode("preview");
+    setLightboxOpen(false);
+  }, [selected?.id]);
 
   async function refresh() {
     setStatus("loading");
     try {
       const data = await httpRequest<{ items: Item[] }>("/api/creative");
-      setItems(data.items);
+      setItems(data.items.map((item) => ({ ...item, tags: Array.isArray(item.tags) ? item.tags : [] })));
       setStatus("ready");
     } catch {
       setStatus("error");
@@ -146,10 +256,44 @@ function CreativeLibrary({ storageKey }: { storageKey: string }) {
     try { window.sessionStorage.setItem(storageKey, JSON.stringify(viewFilters)); } catch {}
   }, [storageKey, viewFilters]);
 
-  const needle = query.trim().toLocaleLowerCase();
-  const visible = items.filter((item) => (filter === "all" || item.kind === filter) &&
-    (!favoritesOnly || item.is_favorite) &&
-    (item.title.toLocaleLowerCase().includes(needle) || item.content.toLocaleLowerCase().includes(needle)));
+  const counts = useMemo(() => ({
+    all: items.length,
+    prompt: items.filter((item) => item.kind === "prompt").length,
+    skill: items.filter((item) => item.kind === "skill").length,
+    favorites: items.filter((item) => item.is_favorite).length,
+  }), [items]);
+
+  const availableTags = useMemo(() => {
+    const map = new Map<string, { tag: string; count: number }>();
+    for (const item of items) {
+      if (filter !== "all" && item.kind !== filter) continue;
+      if (favoritesOnly && !item.is_favorite) continue;
+      for (const rawTag of item.tags) {
+        const key = rawTag.toLocaleLowerCase();
+        const existing = map.get(key);
+        if (existing) existing.count += 1;
+        else map.set(key, { tag: rawTag, count: 1 });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag, "zh-Hans-CN"));
+  }, [items, filter, favoritesOnly]);
+
+  const allTags = useMemo(() => {
+    const map = new Map<string, { tag: string; count: number }>();
+    for (const item of items) {
+      for (const rawTag of item.tags) {
+        const key = rawTag.toLocaleLowerCase();
+        const existing = map.get(key);
+        if (existing) existing.count += 1;
+        else map.set(key, { tag: rawTag, count: 1 });
+      }
+    }
+    return Array.from(map.values())
+      .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag, "zh-Hans-CN"))
+      .map((entry) => entry.tag);
+  }, [items]);
+
+  const visible = useMemo(() => items.filter((item) => matchesFilters(item, viewFilters)), [items, viewFilters]);
 
   async function toggleFavorite(item: Item) {
     if (favoriteRequests.current.has(item.id)) return;
@@ -186,8 +330,19 @@ function CreativeLibrary({ storageKey }: { storageKey: string }) {
     }
   }
 
+  async function handleCopyContent(item: Item) {
+    const ok = await copyText(item.content);
+    if (ok) {
+      setCopiedId(item.id);
+      setNotice("已复制正文");
+      window.setTimeout(() => {
+        setCopiedId((current) => (current === item.id ? null : current));
+      }, 2000);
+    }
+  }
+
   return (
-    <section className="admin-page space-y-6">
+    <section className="admin-page space-y-5">
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">创意广场</h1>
@@ -198,25 +353,69 @@ function CreativeLibrary({ storageKey }: { storageKey: string }) {
         </div>
       </header>
 
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3">
-        <div className="flex flex-wrap gap-1" aria-label="筛选条目类型">
-          {(Object.keys(filters) as Filters["kind"][]).map((kind) => (
-            <Button key={kind} size="sm" variant={filter === kind ? "secondary" : "ghost"} className={filter === kind ? "bg-primary/10 font-semibold text-primary" : undefined} aria-pressed={filter === kind} onClick={() => setFilters({ ...viewFilters, kind })}>
-              {filters[kind]}
+      <div className="space-y-3 border-b pb-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap gap-1" aria-label="筛选条目类型">
+            {(Object.keys(filters) as Filters["kind"][]).map((kind) => (
+              <Button key={kind} size="sm" variant={filter === kind ? "secondary" : "ghost"} className={filter === kind ? "bg-primary/10 font-semibold text-primary" : undefined} aria-pressed={filter === kind} onClick={() => setFilters({ ...viewFilters, kind })}>
+                {filters[kind]}
+                {status === "ready" && <span className="ml-1 text-xs opacity-70">{counts[kind]}</span>}
+              </Button>
+            ))}
+          </div>
+          <div className="flex w-full items-center gap-2 sm:w-auto">
+            <Button type="button" variant={favoritesOnly ? "secondary" : "outline"}
+              aria-pressed={favoritesOnly} onClick={() => setFilters({ ...viewFilters, favoritesOnly: !favoritesOnly })}>
+              <Star aria-hidden="true" className={favoritesOnly ? "fill-amber-400 text-amber-600 dark:text-amber-400" : ""} />
+              只看收藏
+              {status === "ready" && <span className="ml-0.5 text-xs opacity-70">{counts.favorites}</span>}
             </Button>
-          ))}
+            <label className="relative min-w-0 flex-1 sm:w-64">
+              <Search aria-hidden="true" className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Input className="pl-9" type="search" placeholder="搜索名称、正文或标签" aria-label="搜索创意条目" value={query} onChange={(event) => setFilters({ ...viewFilters, query: event.target.value })} />
+            </label>
+          </div>
         </div>
-        <div className="flex w-full items-center gap-2 sm:w-auto">
-          <Button type="button" variant={favoritesOnly ? "secondary" : "outline"}
-            aria-pressed={favoritesOnly} onClick={() => setFilters({ ...viewFilters, favoritesOnly: !favoritesOnly })}>
-            <Star aria-hidden="true" className={favoritesOnly ? "fill-amber-400 text-amber-600 dark:text-amber-400" : ""} />
-            只看收藏
-          </Button>
-          <label className="relative min-w-0 flex-1 sm:w-64">
-            <Search aria-hidden="true" className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input className="pl-9" type="search" placeholder="搜索名称或正文" aria-label="搜索创意条目" value={query} onChange={(event) => setFilters({ ...viewFilters, query: event.target.value })} />
-          </label>
-        </div>
+
+        {(availableTags.length > 0 || activeTag) && (
+          <div className="flex flex-wrap items-center gap-1.5" aria-label="按标签筛选">
+            <span className="inline-flex items-center gap-1 pr-1 text-xs text-muted-foreground">
+              <Tag aria-hidden="true" className="size-3.5" />标签
+            </span>
+            <button
+              type="button"
+              aria-pressed={!activeTag}
+              onClick={() => setFilters({ ...viewFilters, tag: "" })}
+              className={`rounded-full border px-2.5 py-0.5 text-xs transition-colors ${!activeTag ? "border-primary bg-primary/10 font-medium text-primary" : "border-border bg-background text-muted-foreground hover:text-foreground"}`}
+            >
+              全部
+            </button>
+            {availableTags.map(({ tag, count }) => {
+              const isSelected = activeTag.toLocaleLowerCase() === tag.toLocaleLowerCase();
+              return (
+                <button
+                  key={tag}
+                  type="button"
+                  aria-pressed={isSelected}
+                  onClick={() => setFilters({ ...viewFilters, tag: isSelected ? "" : tag })}
+                  className={`rounded-full border px-2.5 py-0.5 text-xs transition-colors ${isSelected ? "border-primary bg-primary/10 font-medium text-primary" : "border-border bg-background text-muted-foreground hover:text-foreground"}`}
+                >
+                  #{tag} <span className="opacity-65">{count}</span>
+                </button>
+              );
+            })}
+            {activeTag && !availableTags.some(({ tag }) => tag.toLocaleLowerCase() === activeTag.toLocaleLowerCase()) && (
+              <button
+                type="button"
+                aria-pressed
+                onClick={() => setFilters({ ...viewFilters, tag: "" })}
+                className="inline-flex items-center gap-1 rounded-full border border-primary bg-primary/10 px-2.5 py-0.5 text-xs font-medium text-primary"
+              >
+                #{activeTag} <X className="size-3" />
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {favoriteError && !selected && <p role="alert" className="text-sm text-destructive">{favoriteError}</p>}
@@ -228,27 +427,97 @@ function CreativeLibrary({ storageKey }: { storageKey: string }) {
         <div className="grid min-h-56 place-content-center justify-items-center gap-3 rounded-xl border bg-card p-6 text-center">
           <Library aria-hidden="true" className="size-6 text-muted-foreground" />
           <p className="text-sm font-medium">{favoritesOnly && !items.some((item) => item.is_favorite) ? "还没有收藏" : items.length ? "没有符合条件的条目" : "还没有创意条目"}</p>
-          {favoritesOnly && <Button size="sm" variant="outline" onClick={() => setFilters({ ...viewFilters, favoritesOnly: false })}>浏览全部条目</Button>}
-          {!items.length && !favoritesOnly && <Button size="sm" variant="outline" onClick={() => setEditing("new")}><Plus />新建第一个条目</Button>}
+          {(favoritesOnly || activeTag || query) && (
+            <Button size="sm" variant="outline" onClick={() => setFilters({ kind: "all", query: "", favoritesOnly: false, tag: "" })}>
+              浏览全部条目
+            </Button>
+          )}
+          {!items.length && !favoritesOnly && (
+            <Button size="sm" variant="outline" onClick={() => setEditing("new")}><Plus />新建第一个条目</Button>
+          )}
         </div>
       ))}
 
-      {selected && <Dialog open onOpenChange={(open) => { if (!open && !removing) { setSelected(null); setConfirmDelete(false); setDeleteError(""); } }}>
-        <DialogContent onOpenAutoFocus={(event) => {
-          event.preventDefault();
-          detailTitleRef.current?.focus({ preventScroll: true });
-        }} className={`max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden p-0 ${selected.example_ids.length ? "w-[min(94vw,72rem)]" : "w-[min(94vw,38rem)]"}`}>
+      {selected && <Dialog open onOpenChange={(open) => { if (!open && !removing && !lightboxOpen) { setSelected(null); setConfirmDelete(false); setDeleteError(""); } }}>
+        <DialogContent
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            detailTitleRef.current?.focus({ preventScroll: true });
+          }}
+          onPointerDownOutside={(event) => { if (lightboxOpen) event.preventDefault(); }}
+          onInteractOutside={(event) => { if (lightboxOpen) event.preventDefault(); }}
+          onEscapeKeyDown={(event) => { if (lightboxOpen) event.preventDefault(); }}
+          className={`max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden p-0 ${selected.example_ids.length ? "w-[min(94vw,72rem)]" : "w-[min(94vw,38rem)]"}`}
+        >
           <DialogHeader className="border-b px-4 py-4 pr-12 sm:px-6 sm:pr-14">
-            <DialogTitle ref={detailTitleRef} tabIndex={-1} className="break-words leading-snug outline-none">{selected.title || categories[selected.kind]}</DialogTitle>
+            <div className="flex flex-wrap items-center gap-2">
+              <DialogTitle ref={detailTitleRef} tabIndex={-1} className="break-words leading-snug outline-none">{selected.title || categories[selected.kind]}</DialogTitle>
+              {selected.is_mine && (
+                <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">我创建的</span>
+              )}
+            </div>
             <DialogDescription className="sr-only">{useDescriptions[selected.kind]}</DialogDescription>
+            {selected.tags.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {selected.tags.map((tag) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => {
+                      setFilters({ ...viewFilters, tag });
+                      setSelected(null);
+                    }}
+                    className="rounded-full border border-border bg-muted/70 px-2.5 py-0.5 text-xs text-muted-foreground transition-colors hover:border-primary/50 hover:text-primary"
+                  >
+                    #{tag}
+                  </button>
+                ))}
+              </div>
+            )}
           </DialogHeader>
           <div className={`grid min-h-0 items-start gap-5 overflow-y-auto p-4 sm:p-6 ${selected.example_ids.length ? "md:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]" : ""}`}>
             {selected.example_ids.length > 0 && (
-              <CreativeExampleGallery itemId={selected.id} exampleIds={selected.example_ids} revision={selected.updated_at} />
+              <CreativeExampleGallery itemId={selected.id} exampleIds={selected.example_ids} revision={selected.updated_at} onLightboxChange={setLightboxOpen} />
             )}
             <div className="grid min-w-0 gap-3" data-creative-details>
-              <h2 className="text-sm font-semibold">{selected.kind === "skill" ? "技能步骤" : "提示词"}</h2>
-              <pre className="whitespace-pre-wrap rounded-lg bg-muted/60 p-3 font-sans text-sm leading-relaxed [overflow-wrap:anywhere] md:max-h-[52dvh] md:overflow-y-auto">{selected.content}</pre>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold">{selected.kind === "skill" ? "技能步骤" : "提示词"}</h2>
+                <div className="flex items-center gap-1.5">
+                  {selected.kind === "skill" && (
+                    <div className="inline-flex rounded-md border bg-muted/50 p-0.5 text-xs" role="group" aria-label="技能展示模式">
+                      <button
+                        type="button"
+                        aria-pressed={skillViewMode === "preview"}
+                        onClick={() => setSkillViewMode("preview")}
+                        className={`rounded px-2 py-0.5 transition-colors ${skillViewMode === "preview" ? "bg-background font-medium text-foreground shadow-2xs" : "text-muted-foreground hover:text-foreground"}`}
+                      >
+                        排版
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={skillViewMode === "source"}
+                        onClick={() => setSkillViewMode("source")}
+                        className={`rounded px-2 py-0.5 transition-colors ${skillViewMode === "source" ? "bg-background font-medium text-foreground shadow-2xs" : "text-muted-foreground hover:text-foreground"}`}
+                      >
+                        源码
+                      </button>
+                    </div>
+                  )}
+                  <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => void handleCopyContent(selected)}>
+                    {copiedId === selected.id ? <Check className="size-3.5 text-emerald-600" /> : <Copy className="size-3.5" />}
+                    {copiedId === selected.id ? "已复制" : "一键复制"}
+                  </Button>
+                </div>
+              </div>
+              {selected.kind === "skill" && skillViewMode === "preview" ? (
+                <div className="creative-markdown rounded-lg bg-muted/60 p-3.5 md:max-h-[52dvh] md:overflow-y-auto">
+                  <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                    {stripSkillFrontmatter(selected.content) || selected.content}
+                  </ReactMarkdown>
+                </div>
+              ) : (
+                <pre className="whitespace-pre-wrap rounded-lg bg-muted/60 p-3 font-sans text-sm leading-relaxed [overflow-wrap:anywhere] md:max-h-[52dvh] md:overflow-y-auto">{selected.content}</pre>
+              )}
               {confirmDelete && <p role="status" className="text-sm text-destructive">删除后，此条目将从创意广场移除。</p>}
               {deleteError && <p role="alert" className="text-sm text-destructive">{deleteError}</p>}
               {favoriteError && <p role="alert" className="text-sm text-destructive">{favoriteError}</p>}
@@ -272,8 +541,12 @@ function CreativeLibrary({ storageKey }: { storageKey: string }) {
                       <Star aria-hidden="true" className={selected.is_favorite ? "fill-amber-400 text-amber-600 dark:text-amber-400" : ""} />
                       {selected.is_favorite ? "取消收藏" : "收藏"}
                     </Button>
-                    <Button size="sm" variant="ghost" onClick={() => { setEditing(selected); setSelected(null); }}>编辑</Button>
-                    <Button size="sm" variant="ghost" onClick={() => setConfirmDelete(true)}>删除</Button>
+                    {(selected.can_manage ?? isAdmin) && (
+                      <>
+                        <Button size="sm" variant="ghost" onClick={() => { setEditing(selected); setSelected(null); }}>编辑</Button>
+                        <Button size="sm" variant="ghost" onClick={() => setConfirmDelete(true)}>删除</Button>
+                      </>
+                    )}
                   </div>
                 </>}
               </DialogFooter>
@@ -282,43 +555,115 @@ function CreativeLibrary({ storageKey }: { storageKey: string }) {
         </DialogContent>
       </Dialog>}
 
-      {editing && <CreativeEditor item={editing === "new" ? undefined : editing} onClose={() => setEditing(null)} onSave={(item) => {
-        setItems((current) => [item, ...current.filter(({ id }) => id !== item.id)]);
-        setFilters({ kind: "all", query: "", favoritesOnly: false });
-        setEditing(null);
-        setNotice("已保存条目");
-      }} />}
+      {editing && <CreativeEditor
+        item={editing === "new" ? undefined : editing}
+        suggestedTags={allTags}
+        onClose={() => setEditing(null)}
+        onSave={(saved) => {
+          const normalized = { ...saved, tags: Array.isArray(saved.tags) ? saved.tags : [] };
+          setItems((current) => [normalized, ...current.filter(({ id }) => id !== normalized.id)]);
+          // 保留用户当前筛选条件，仅在冲突会隐藏刚保存条目时最小化放宽对应条件。
+          setFilters((current) => {
+            if (matchesFilters(normalized, current)) return current;
+            return {
+              kind: current.kind !== "all" && normalized.kind !== current.kind ? "all" : current.kind,
+              favoritesOnly: current.favoritesOnly && !normalized.is_favorite ? false : current.favoritesOnly,
+              tag: current.tag && !normalized.tags.some((t) => t.toLocaleLowerCase() === current.tag.toLocaleLowerCase()) ? "" : current.tag,
+              query: current.query && !matchesFilters(normalized, { ...current, kind: "all", favoritesOnly: false, tag: "" }) ? "" : current.query,
+            };
+          });
+          setEditing(null);
+          setNotice("已保存条目");
+        }}
+      />}
     </section>
   );
 }
 
-function CreativeEditor({ item, onClose, onSave }: { item?: Item; onClose: () => void; onSave: (item: Item) => void }) {
+function CreativeEditor({ item, suggestedTags, onClose, onSave }: {
+  item?: Item;
+  suggestedTags: string[];
+  onClose: () => void;
+  onSave: (item: Item) => void;
+}) {
   const [kind, setKind] = useState<Kind>(item?.kind ?? "prompt");
   const [title, setTitle] = useState(item?.title ?? "");
   const [content, setContent] = useState(item?.content ?? "");
+  const [tags, setTags] = useState<string[]>(item?.tags ?? []);
+  const [tagDraft, setTagDraft] = useState("");
   const [examples, setExamples] = useState<EditableExample[]>(() => item?.example_ids.map((exampleId) => ({
     key: exampleId, source: { itemId: item.id, exampleId, revision: item.updated_at },
   })) ?? []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
+  function appendTags(raw: string) {
+    const parts = raw.split(/[,，\n]/).map(normalizeTag).filter(Boolean);
+    if (!parts.length) return;
+    let next = [...tags];
+    for (const part of parts) {
+      if (part.length > MAX_TAG_LENGTH) {
+        setError(`单个标签最多 ${MAX_TAG_LENGTH} 个字符`);
+        return;
+      }
+      if (next.some((existing) => existing.toLocaleLowerCase() === part.toLocaleLowerCase())) continue;
+      if (next.length >= MAX_TAGS) {
+        setError(`每条最多添加 ${MAX_TAGS} 个标签`);
+        return;
+      }
+      next = [...next, part];
+    }
+    setError("");
+    setTags(next);
+  }
+
+  function toggleSuggestedTag(tag: string) {
+    const exists = tags.some((existing) => existing.toLocaleLowerCase() === tag.toLocaleLowerCase());
+    if (exists) {
+      setTags(tags.filter((existing) => existing.toLocaleLowerCase() !== tag.toLocaleLowerCase()));
+      setError("");
+      return;
+    }
+    if (tags.length >= MAX_TAGS) {
+      setError(`每条最多添加 ${MAX_TAGS} 个标签`);
+      return;
+    }
+    setError("");
+    setTags([...tags, tag]);
+  }
+
   async function save() {
     setError("");
+    let finalTags = tags;
+    if (tagDraft.trim()) {
+      const pending = tagDraft.split(/[,，\n]/).map(normalizeTag).filter(Boolean);
+      const next = [...tags];
+      for (const part of pending) {
+        if (part.length > MAX_TAG_LENGTH) {
+          setError(`单个标签最多 ${MAX_TAG_LENGTH} 个字符`);
+          return;
+        }
+        if (next.some((existing) => existing.toLocaleLowerCase() === part.toLocaleLowerCase())) continue;
+        if (next.length >= MAX_TAGS) {
+          setError(`每条最多添加 ${MAX_TAGS} 个标签`);
+          return;
+        }
+        next.push(part);
+      }
+      finalTags = next;
+      setTags(next);
+      setTagDraft("");
+    }
     setBusy(true);
     try {
       const images = await Promise.all(examples.map(async (example) => {
         if ("source" in example) return { id: example.source.exampleId };
-        const data = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result).split(",", 2)[1]);
-          reader.onerror = () => reject(new Error("读取示例图失败"));
-          reader.readAsDataURL(example.file);
-        });
+        const data = await prepareExampleUploadData(example.file);
         return { data };
       }));
       const saved = await httpRequest<Item>(item ? `/api/creative/${item.id}` : "/api/creative", {
         method: item ? "PUT" : "POST",
-        body: { kind, title, content, examples: images },
+        body: { kind, title, content, tags: finalTags, examples: images },
       });
       onSave(saved);
     } catch (error) {
@@ -331,14 +676,113 @@ function CreativeEditor({ item, onClose, onSave }: { item?: Item; onClose: () =>
   return <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
     <DialogContent className="max-h-[88dvh] overflow-y-auto sm:max-w-xl">
       <DialogHeader><DialogTitle>{item ? "编辑条目" : "新建创意条目"}</DialogTitle><DialogDescription>{useDescriptions[kind]}</DialogDescription></DialogHeader>
-      <form className="grid gap-4" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+      <form className="grid gap-4" onSubmit={(event) => { event.preventDefault(); }}>
         <label className="grid gap-1.5 text-sm font-medium">类型
           <select className="h-9 rounded-md border bg-background px-3" value={kind} onChange={(event) => setKind(event.target.value as Kind)}>
             {(Object.keys(categories) as Kind[]).map((key) => <option key={key} value={key}>{categories[key]}</option>)}
           </select>
         </label>
         <label className="grid gap-1.5 text-sm font-medium">名称（可选）<Input value={title} maxLength={60} onChange={(event) => setTitle(event.target.value)} /></label>
-        <label className="grid gap-1.5 text-sm font-medium">{kind === "prompt" ? "提示词" : "技能步骤"}
+
+        <div className="grid gap-1.5">
+          <div className="flex items-center justify-between">
+            <label htmlFor="creative-tag-input" className="text-sm font-medium">标签（可选）</label>
+            <span className="text-xs text-muted-foreground">{tags.length} / {MAX_TAGS}</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 rounded-md border bg-background px-2.5 py-1.5 focus-within:ring-2 focus-within:ring-ring/40">
+            {tags.map((tag) => (
+              <span key={tag} className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-medium text-primary">
+                #{tag}
+                <button
+                  type="button"
+                  disabled={busy}
+                  aria-label={`移除标签 ${tag}`}
+                  className="rounded-full hover:bg-primary/15"
+                  onClick={() => setTags(tags.filter((existing) => existing !== tag))}
+                >
+                  <X className="size-3" />
+                </button>
+              </span>
+            ))}
+            <input
+              id="creative-tag-input"
+              type="text"
+              disabled={busy || tags.length >= MAX_TAGS}
+              value={tagDraft}
+              maxLength={MAX_TAG_LENGTH}
+              placeholder={tags.length ? "输入后回车添加…" : "例如：胶片、人像、电商（回车或逗号添加）"}
+              className="min-w-[10rem] flex-1 bg-transparent py-0.5 text-sm outline-none placeholder:text-muted-foreground disabled:opacity-50"
+              onChange={(event) => {
+                const value = event.target.value;
+                if (/[,，]/.test(value)) {
+                  appendTags(value);
+                  setTagDraft("");
+                } else {
+                  setTagDraft(value);
+                }
+              }}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing) return;
+                if (event.key === "Enter" || event.code === "Enter" || event.code === "NumpadEnter") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  if (tagDraft.trim()) {
+                    appendTags(tagDraft);
+                    setTagDraft("");
+                  }
+                } else if (event.key === "Backspace" && !tagDraft && tags.length) {
+                  setTags(tags.slice(0, -1));
+                }
+              }}
+              onBlur={() => {
+                if (tagDraft.trim()) {
+                  appendTags(tagDraft);
+                  setTagDraft("");
+                }
+              }}
+            />
+            {tagDraft.trim() && tags.length < MAX_TAGS && (
+              <button
+                type="button"
+                disabled={busy}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  appendTags(tagDraft);
+                  setTagDraft("");
+                }}
+                className="rounded-md bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary hover:bg-primary/20"
+              >
+                添加
+              </button>
+            )}
+          </div>
+          {suggestedTags.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              <span className="text-xs text-muted-foreground">常用标签：</span>
+              {suggestedTags.slice(0, 12).map((tag) => {
+                const active = tags.some((existing) => existing.toLocaleLowerCase() === tag.toLocaleLowerCase());
+                return (
+                  <button
+                    key={tag}
+                    type="button"
+                    disabled={busy}
+                    aria-pressed={active}
+                    onClick={() => toggleSuggestedTag(tag)}
+                    className={`rounded-full border px-2 py-0.5 text-xs transition-colors ${active ? "border-primary bg-primary/10 font-medium text-primary" : "border-border text-muted-foreground hover:border-primary/40 hover:text-foreground"}`}
+                  >
+                    #{tag}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <label className="grid gap-1.5 text-sm font-medium">
+          <span className="flex items-center justify-between">
+            <span>{kind === "prompt" ? "提示词" : "技能步骤"}</span>
+            <span className="text-xs font-normal text-muted-foreground">{content.length} / 16000</span>
+          </span>
           <Textarea className="min-h-36" value={content} required maxLength={16_000} onChange={(event) => setContent(event.target.value)} />
         </label>
         {kind === "skill" && <label className="grid gap-1.5 text-sm font-medium">导入 Markdown（可选）
@@ -360,7 +804,7 @@ function CreativeEditor({ item, onClose, onSave }: { item?: Item; onClose: () =>
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         <DialogFooter>
           <Button type="button" variant="outline" disabled={busy} onClick={onClose}>取消</Button>
-          <Button type="submit" disabled={busy || !content.trim()}>{busy ? "保存中…" : "保存条目"}</Button>
+          <Button type="button" disabled={busy || !content.trim()} onClick={() => void save()}>{busy ? "保存中…" : "保存条目"}</Button>
         </DialogFooter>
       </form>
     </DialogContent>

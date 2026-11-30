@@ -3,6 +3,7 @@
   grid-template-columns: minmax(0, 1fr);
   grid-auto-rows: 4px;
   column-gap: 16px;
+  align-items: start;
 }
 
 .creative-masonry > div {
@@ -28,4 +29,96 @@
 
 @media (min-width: 1600px) {
   .creative-masonry { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}
+
+.creative-markdown {
+  font-size: 0.875rem;
+  line-height: 1.65;
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+}
+
+.creative-markdown > :first-child {
+  margin-top: 0;
+}
+
+.creative-markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.creative-markdown h1,
+.creative-markdown h2,
+.creative-markdown h3,
+.creative-markdown h4 {
+  margin-top: 1rem;
+  margin-bottom: 0.45rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.creative-markdown h1 { font-size: 1.05rem; }
+.creative-markdown h2 { font-size: 0.975rem; }
+.creative-markdown h3 { font-size: 0.9rem; }
+
+.creative-markdown p {
+  margin: 0.5rem 0;
+}
+
+.creative-markdown ul,
+.creative-markdown ol {
+  margin: 0.5rem 0;
+  padding-left: 1.35rem;
+}
+
+.creative-markdown ul { list-style: disc; }
+.creative-markdown ol { list-style: decimal; }
+
+.creative-markdown li + li {
+  margin-top: 0.25rem;
+}
+
+.creative-markdown blockquote {
+  margin: 0.65rem 0;
+  border-left: 3px solid var(--border);
+  padding-left: 0.75rem;
+  color: var(--muted-foreground);
+}
+
+.creative-markdown code {
+  border-radius: 0.3rem;
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+  padding: 0.1rem 0.35rem;
+  font-size: 0.82em;
+}
+
+.creative-markdown pre {
+  margin: 0.65rem 0;
+  overflow-x: auto;
+  border-radius: 0.5rem;
+  background: color-mix(in srgb, var(--foreground) 7%, transparent);
+  padding: 0.7rem 0.85rem;
+}
+
+.creative-markdown pre code {
+  background: transparent;
+  padding: 0;
+}
+
+.creative-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.65rem 0;
+  font-size: 0.82rem;
+}
+
+.creative-markdown th,
+.creative-markdown td {
+  border: 1px solid var(--border);
+  padding: 0.35rem 0.5rem;
+  text-align: left;
+}
+
+.creative-markdown th {
+  background: color-mix(in srgb, var(--foreground) 5%, transparent);
+  font-weight: 600;
 }
