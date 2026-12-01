@@ -89,12 +89,12 @@ export function ConfigCard() {
 
   return (
     <Card className="rounded-xl border-border bg-card shadow-none">
-      <CardContent className="w-full max-w-6xl space-y-6 px-4 pt-5 sm:px-6">
+      <CardContent className="w-full space-y-6 px-4 pt-5 sm:px-6">
         <h2 className="text-lg font-semibold">基础配置</h2>
         <div className="rounded-xl border border-stone-200 bg-stone-50 px-4 py-3 text-sm leading-6 text-stone-600">
           管理员登录密钥继续从部署配置读取，不再在此页面展示；如需分发给其他人，请在「用户密钥」中创建普通用户密钥。
         </div>
-        <div className="grid gap-x-6 gap-y-5 md:grid-cols-2">
+        <div className="grid grid-cols-1 gap-x-6 gap-y-5 md:grid-cols-2">
           <h3 className="border-b border-border pb-2 text-sm font-semibold md:col-span-2">账号与网络</h3>
           <div className="space-y-2">
             <label className="text-sm text-stone-700">同一账号自动刷新最短间隔</label>
