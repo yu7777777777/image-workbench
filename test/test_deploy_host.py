@@ -205,3 +205,69 @@ def test_copy_in_place_writes_html_and_sw_first(tmp_path: Path, monkeypatch: pyt
     assert order[0] == "index.js"
     assert order[-2:] == ["index.html", "sw.js"]
     assert (destination / "assets" / "index.js").read_text() == "assets/index.js"
+
+
+def test_copy_in_place_prunes_stale_files_and_dirs_preserving_root_inode(tmp_path: Path) -> None:
+    host = make_host(tmp_path)
+    host.root = tmp_path / "opt" / "app"
+    source = tmp_path / "payload" / "web_dist"
+    destination = host.root / "web_dist"
+    source.mkdir(parents=True)
+    destination.mkdir(parents=True)
+    original_inode = destination.stat().st_ino
+
+    # 模拟旧版遗留：目录式 __next.chat/__PAGE__.txt、旧 chunk，以及文件/目录形态互换场景
+    stale_segment = destination / "chat" / "__next.chat" / "__PAGE__.txt"
+    stale_segment.parent.mkdir(parents=True, exist_ok=True)
+    stale_segment.write_text("old-1.14.0-segment", encoding="utf-8")
+
+    stale_chunk = destination / "_next" / "static" / "chunks" / "07tbol_mvmn5i.js"
+    stale_chunk.parent.mkdir(parents=True, exist_ok=True)
+    stale_chunk.write_text("old-chunk", encoding="utf-8")
+
+    dir_to_file = destination / "switch-to-file"
+    dir_to_file.mkdir(parents=True, exist_ok=True)
+    (dir_to_file / "nested.txt").write_text("was-dir", encoding="utf-8")
+
+    file_to_dir = destination / "switch-to-dir"
+    file_to_dir.write_text("was-file", encoding="utf-8")
+
+    # 新版发布包：扁平 __next.chat.__PAGE__.txt、新 chunk、index.html
+    new_files = {
+        "index.html": "<main>new home</main>",
+        "chat/index.html": "<main>new chat</main>",
+        "chat/__next.chat.__PAGE__.txt": "new-1.16.52-flat-segment",
+        "_next/static/chunks/new-chunk.js": "new-chunk",
+        "switch-to-file": "now-a-file",
+        "switch-to-dir/child.txt": "now-a-dir",
+    }
+    for rel, text in new_files.items():
+        file_path = source / rel
+        file_path.parent.mkdir(parents=True, exist_ok=True)
+        file_path.write_text(text, encoding="utf-8")
+
+    removed = host.copy_in_place(source, destination)
+    host.verify_static_dir(source, destination)
+
+    assert destination.stat().st_ino == original_inode
+    assert removed >= 2
+    assert not stale_segment.exists()
+    assert not (destination / "chat" / "__next.chat").exists()
+    assert not stale_chunk.exists()
+    assert (destination / "chat" / "__next.chat.__PAGE__.txt").read_text(encoding="utf-8") == "new-1.16.52-flat-segment"
+    assert (destination / "switch-to-file").read_text(encoding="utf-8") == "now-a-file"
+    assert (destination / "switch-to-dir" / "child.txt").read_text(encoding="utf-8") == "now-a-dir"
+
+
+def test_verify_static_dir_detects_leftover_stale_file(tmp_path: Path) -> None:
+    host = make_host(tmp_path)
+    source = tmp_path / "payload" / "web_dist"
+    destination = tmp_path / "opt" / "app" / "web_dist"
+    source.mkdir(parents=True)
+    destination.mkdir(parents=True)
+    (source / "index.html").write_text("ok", encoding="utf-8")
+    (destination / "index.html").write_text("ok", encoding="utf-8")
+    (destination / "stale.txt").write_text("leftover", encoding="utf-8")
+
+    with pytest.raises(AssertionError, match="残留多余旧文件"):
+        host.verify_static_dir(source, destination)
