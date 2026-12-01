@@ -231,19 +231,46 @@ with tarfile.open(fileobj=sys.stdout.buffer,mode='w|') as tar:
 
     # ===== 前端保 inode 写入 =====
 
-    def copy_in_place(self, source: Path, destination: Path) -> None:
-        assert destination.resolve() in [self.root / "web_dist", self.root / "playground_dist"]
+    def copy_in_place(self, source: Path, destination: Path) -> int:
+        dest_root = destination.resolve()
+        assert dest_root in [(self.root / "web_dist").resolve(), (self.root / "playground_dist").resolve()]
+        source_root = source.resolve()
         paths = sorted(
-            (p for p in source.rglob("*") if p.is_file()),
+            (p for p in source_root.rglob("*") if p.is_file()),
             key=lambda p: p.suffix == ".html" or p.name == "sw.js",
         )
+        expected_files: set[Path] = set()
         for path in paths:
-            target = (destination / path.relative_to(source)).resolve()
-            assert target.is_relative_to(destination.resolve()), f"路径穿越: {path}"
+            target = (dest_root / path.relative_to(source_root)).resolve()
+            assert target.is_relative_to(dest_root), f"路径穿越: {path}"
+            expected_files.add(target)
+            for ancestor in reversed(target.parents):
+                if ancestor == dest_root or not ancestor.is_relative_to(dest_root):
+                    continue
+                if ancestor.is_symlink() or ancestor.is_file():
+                    ancestor.unlink()
             target.parent.mkdir(parents=True, exist_ok=True)
+            if target.is_dir() and not target.is_symlink():
+                shutil.rmtree(target)
             temporary = target.with_name(target.name + ".deploy-tmp")
             shutil.copy2(path, temporary)
             os.replace(temporary, target)
+
+        # 顶层挂载目录本身保留原 inode；清理不在本次产物内的历史残留文件与空子目录。
+        removed = 0
+        for existing in sorted(dest_root.rglob("*"), key=lambda p: len(p.parts), reverse=True):
+            resolved = (existing.parent.resolve() / existing.name) if existing.is_symlink() else existing.resolve()
+            assert resolved.is_relative_to(dest_root), f"清理路径越界: {existing}"
+            if existing.is_symlink() or existing.is_file():
+                if existing.is_symlink() or resolved not in expected_files:
+                    existing.unlink()
+                    removed += 1
+            elif existing.is_dir():
+                try:
+                    existing.rmdir()
+                except OSError:
+                    pass
+        return removed
 
     # ===== compose 原位改 =====
 
@@ -393,8 +420,9 @@ with tarfile.open(fileobj=sys.stdout.buffer,mode='w|') as tar:
             assert current["Image"] == json.loads(self.run(["docker", "image", "inspect", image]))[0]["Id"], "容器镜像未切换"
             assert sorted(self.preflight_mounts) == sorted((m["Source"], m["Destination"], m["RW"]) for m in current["Mounts"]), "挂载点发生变化"
             static_changed = True
+            cleaned_static_files = 0
             for name in ("playground_dist", "web_dist"):
-                self.copy_in_place(self.release / "payload" / name, self.root / name)
+                cleaned_static_files += self.copy_in_place(self.release / "payload" / name, self.root / name)
                 self.verify_static_dir(self.release / "payload" / name, self.root / name)
             for name, inode in self.inodes.items():
                 assert (self.root / name).stat().st_ino == inode, f"目录 inode 变化: {name}"
@@ -416,6 +444,7 @@ with tarfile.open(fileobj=sys.stdout.buffer,mode='w|') as tar:
                 "payload_files": len(manifest),
                 "databases_backed_up": snapshot_info["databases"],
                 "directory_inodes_preserved": True,
+                "cleaned_stale_static_files": cleaned_static_files,
                 "config_unchanged": True,
                 "removed_old_images": removed_images,
                 "removed_old_releases": release_cleanup["removed_releases"],
@@ -437,12 +466,21 @@ with tarfile.open(fileobj=sys.stdout.buffer,mode='w|') as tar:
             raise SystemExit(1)
 
     def verify_static_dir(self, source: Path, destination: Path) -> None:
+        expected_rel: set[str] = set()
         for path in source.rglob("*"):
             if not path.is_file():
                 continue
             relative = path.relative_to(source)
+            expected_rel.add(relative.as_posix())
             target = destination / relative
             assert hashlib.sha256(target.read_bytes()).hexdigest() == hashlib.sha256(path.read_bytes()).hexdigest(), f"前端文件校验失败: {relative.as_posix()}"
+        actual_rel = {
+            path.relative_to(destination).as_posix()
+            for path in destination.rglob("*")
+            if path.is_file() or path.is_symlink()
+        }
+        stale = sorted(actual_rel - expected_rel)
+        assert not stale, f"前端目录残留多余旧文件: {stale[:5]}"
 
     # ===== 只读体检 =====
 

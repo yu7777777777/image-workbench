@@ -1,3 +1,7 @@
+# 1.16.54
+
+- 修复静态前端原位部署残留历史旧文件与单页跳转命中旧版分段数据问题：`scripts/deploy/deploy_host.py` 的 `copy_in_place` 在保持 `web_dist`、`playground_dist` 顶层绑定挂载目录原 inode 不变的前提下，自动清理不在当前发布包清单内的历史残留文件与空子目录，并在 `verify_static_dir` 增加零多余文件断言；`api/support.py` 的 `resolve_web_asset` 在扁平 `__next.<seg>.__PAGE__.txt`（Linux 构建）与目录式 `__next.<seg>/__PAGE__.txt`（Windows 构建）并存时优先匹配当前部署 `index.txt` 的 `buildId`，消除侧栏点击进入「对话」等路由先渲染旧版组件、刷新才恢复新版的问题，同时加固 `SESSION_PREFIX` 读取兼容离线巡检测试桩。
+
 # 1.16.53
 
 - 创意广场全面向普通用户开放：所有登录用户均可浏览、收藏、在画廊/Agent/画布一键选用，并可新建条目及编辑/删除自己创建的条目；管理员可管理全部条目。
