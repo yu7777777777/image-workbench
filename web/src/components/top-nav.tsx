@@ -6,6 +6,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 
 import { FishLogo } from "@/components/fish-logo";
 import { HeaderActions } from "@/components/header-actions";
+import { AnnouncementEditorDialog, SiteAnnouncementControl } from "@/components/site-announcement";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -14,8 +15,8 @@ import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTi
 import webConfig from "@/constants/common-env";
 import { fetchThirdPartyApps, logoutSession, rotateSelfApiKey, updateSelfProfile, type ThirdPartyAppsSettings } from "@/lib/api";
 import { getValidatedAuthSession } from "@/lib/auth-session";
-import { clearStoredAuthSession, getRoleLabel, setStoredAuthSession, type StoredAuthSession } from "@/store/auth";
-import { BookOpen, Bug, Check, Copy, Database, GalleryHorizontal, Images, KeyRound, LayoutGrid, Library, List, LoaderCircle, LogOut, Menu, MessageCircle, RefreshCw, Settings, Sparkles, User } from "lucide-react";
+import { clearStoredAuthSession, getRoleLabel, getSessionOwner, setStoredAuthSession, type StoredAuthSession } from "@/store/auth";
+import { BookOpen, Bug, Check, Copy, Database, GalleryHorizontal, Images, KeyRound, LayoutGrid, Library, List, LoaderCircle, LogOut, Megaphone, Menu, MessageCircle, RefreshCw, Settings, Sparkles, User } from "lucide-react";
 import { toast } from "sonner";
 
 const workspaceItems = [
@@ -59,6 +60,7 @@ function TopNavInner() {
   const [isPopoverOpen, setIsPopoverOpen] = useState(false);
   const [isKeyDialogOpen, setIsKeyDialogOpen] = useState(false);
   const [isApiDocsDialogOpen, setIsApiDocsDialogOpen] = useState(false);
+  const [isAnnouncementDialogOpen, setIsAnnouncementDialogOpen] = useState(false);
 
   const [oldPassword, setOldPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -325,7 +327,16 @@ function TopNavInner() {
           ))}
         </nav>
         <div className="workspace-rail-utility">
-          <HeaderActions compact canUpgrade={session.role === "admin"} />
+          <SiteAnnouncementControl
+            owner={getSessionOwner(session)}
+            isAdmin={session.role === "admin"}
+            onOpenEditor={() => setIsAnnouncementDialogOpen(true)}
+          />
+          <HeaderActions
+            compact
+            canUpgrade={session.role === "admin"}
+            versionMode={session.role === "admin" ? "full" : "summary"}
+          />
           <span className="workspace-rail-divider" aria-hidden="true" />
           <Popover open={isPopoverOpen} onOpenChange={setIsPopoverOpen}>
             <PopoverTrigger asChild>
@@ -371,6 +382,19 @@ function TopNavInner() {
                   <BookOpen className="size-3.5 text-stone-500" />
                   接口接入说明
                 </button>
+                {session.role === "admin" ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsPopoverOpen(false);
+                      setIsAnnouncementDialogOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-xs font-medium text-stone-700 hover:bg-stone-100 dark:text-stone-200 dark:hover:bg-white/10 transition-colors"
+                  >
+                    <Megaphone className="size-3.5 text-stone-500" />
+                    发布公告
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   onClick={() => {
@@ -380,7 +404,7 @@ function TopNavInner() {
                   className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-xs font-medium text-stone-700 hover:bg-stone-100 dark:text-stone-200 dark:hover:bg-white/10 transition-colors"
                 >
                   <Sparkles className="size-3.5 text-stone-500" />
-                  版本更新说明
+                  {session.role === "admin" ? "版本更新说明" : "版本信息"}
                 </button>
               </div>
               <div className="border-t border-stone-100 pt-1 dark:border-white/10">
@@ -397,6 +421,12 @@ function TopNavInner() {
           </Popover>
         </div>
       </header>
+      {session.role === "admin" ? (
+        <AnnouncementEditorDialog
+          open={isAnnouncementDialogOpen}
+          onOpenChange={setIsAnnouncementDialogOpen}
+        />
+      ) : null}
       <Dialog open={isCanvasDialogOpen} onOpenChange={setIsCanvasDialogOpen}>
         <DialogContent showCloseButton={false} className="rounded-2xl p-6">
           <DialogHeader className="gap-2">
