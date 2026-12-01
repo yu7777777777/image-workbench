@@ -14,6 +14,8 @@ import webConfig from "@/constants/common-env";
 import { useVersionCheck } from "@/hooks/use-version-check";
 import { cn } from "@/lib/utils";
 
+export type VersionDisplayMode = "badge-only" | "summary" | "full";
+
 function typeVariant(type: string): "success" | "danger" | "info" | "violet" | "outline" {
   if (type === "新增") return "success";
   if (type === "修复") return "danger";
@@ -22,7 +24,54 @@ function typeVariant(type: string): "success" | "danger" | "info" | "violet" | "
   return "outline";
 }
 
-export function VersionReleaseDialog({ className, compact = false, canUpgrade = false }: { className?: string; compact?: boolean; canUpgrade?: boolean }) {
+export function VersionReleaseDialog({
+  className,
+  compact = false,
+  canUpgrade = false,
+  mode = "badge-only",
+}: {
+  className?: string;
+  compact?: boolean;
+  canUpgrade?: boolean;
+  mode?: VersionDisplayMode;
+}) {
+  if (mode === "badge-only") {
+    return (
+      <span
+        className={cn(
+          "relative inline-flex select-none items-center",
+          compact
+            ? "workspace-version-trigger cursor-default"
+            : "rounded-full border border-stone-200/90 bg-stone-50/90 px-2 py-0.5 text-[11px] font-semibold text-stone-500 dark:border-white/10 dark:bg-white/[0.05] dark:text-stone-400",
+          className,
+        )}
+      >
+        v{webConfig.appVersion}
+      </span>
+    );
+  }
+
+  return (
+    <InteractiveVersionDialog
+      className={className}
+      compact={compact}
+      canUpgrade={canUpgrade && mode === "full"}
+      showReleaseNotes={mode === "full"}
+    />
+  );
+}
+
+function InteractiveVersionDialog({
+  className,
+  compact,
+  canUpgrade,
+  showReleaseNotes,
+}: {
+  className?: string;
+  compact: boolean;
+  canUpgrade: boolean;
+  showReleaseNotes: boolean;
+}) {
   const {
     open,
     setOpen,
@@ -65,7 +114,7 @@ export function VersionReleaseDialog({ className, compact = false, canUpgrade = 
           className,
         )}
         onClick={openReleaseModal}
-        title="点击查看版本更新说明"
+        title={showReleaseNotes ? "点击查看版本更新说明" : "点击查看版本信息"}
       >
         v{webConfig.appVersion}
         {hasNewVersion ? (
@@ -73,9 +122,9 @@ export function VersionReleaseDialog({ className, compact = false, canUpgrade = 
         ) : null}
       </button>
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="w-[min(94vw,680px)] rounded-2xl">
+        <DialogContent className={cn("rounded-2xl", showReleaseNotes ? "w-[min(94vw,680px)]" : "w-[min(92vw,440px)]")}>
           <DialogHeader>
-            <DialogTitle>版本更新</DialogTitle>
+            <DialogTitle>{showReleaseNotes ? "版本更新" : "版本信息"}</DialogTitle>
           </DialogHeader>
           <div className="grid grid-cols-2 gap-3">
             <VersionCard label="当前版本" value={webConfig.appVersion} />
@@ -93,6 +142,15 @@ export function VersionReleaseDialog({ className, compact = false, canUpgrade = 
               }
             />
           </div>
+          {!showReleaseNotes && (
+            <div className="rounded-xl border border-stone-200 bg-stone-50/70 px-3.5 py-2.5 text-xs text-stone-500 dark:border-white/10 dark:bg-white/[0.04] dark:text-stone-400">
+              {checking
+                ? "正在检查最新版本…"
+                : hasNewVersion && latestVersion
+                  ? `检测到新版本 ${latestVersion}，可联系管理员升级。`
+                  : "当前已是最新版本。"}
+            </div>
+          )}
           {canUpgrade && (
             <div className="rounded-xl border border-stone-200 bg-stone-50/70 p-3 dark:border-white/10 dark:bg-white/[0.04]">
               {upgrading ? (
@@ -131,30 +189,32 @@ export function VersionReleaseDialog({ className, compact = false, canUpgrade = 
               )}
             </div>
           )}
-          <div className="max-h-[56vh] space-y-5 overflow-y-auto pr-1">
-            {releases.map((release) => (
-              <div key={release.version} className="border-l border-stone-200 pl-4 dark:border-white/10">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-sm font-semibold text-stone-950 dark:text-stone-100">
-                    {release.version === "Unreleased" ? "未发布" : release.version}
-                  </span>
-                  <span className="text-xs text-stone-500 dark:text-stone-400">{release.date}</span>
-                  {release.version === latestVersion ? <Badge variant="success">最新</Badge> : null}
-                  {release.version === webConfig.appVersion ? <Badge variant="outline">当前</Badge> : null}
+          {showReleaseNotes && (
+            <div className="max-h-[56vh] space-y-5 overflow-y-auto pr-1">
+              {releases.map((release) => (
+                <div key={release.version} className="border-l border-stone-200 pl-4 dark:border-white/10">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-semibold text-stone-950 dark:text-stone-100">
+                      {release.version === "Unreleased" ? "未发布" : release.version}
+                    </span>
+                    <span className="text-xs text-stone-500 dark:text-stone-400">{release.date}</span>
+                    {release.version === latestVersion ? <Badge variant="success">最新</Badge> : null}
+                    {release.version === webConfig.appVersion ? <Badge variant="outline">当前</Badge> : null}
+                  </div>
+                  <div className="mt-2 space-y-1.5">
+                    {release.items.map((item, index) => (
+                      <div key={index} className="flex items-start gap-2 text-sm leading-6 text-stone-700 dark:text-stone-300">
+                        <Badge variant={typeVariant(item.type)} className="mt-0.5 shrink-0">
+                          {item.type}
+                        </Badge>
+                        <span className="min-w-0 flex-1">{item.content}</span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
-                <div className="mt-2 space-y-1.5">
-                  {release.items.map((item, index) => (
-                    <div key={index} className="flex items-start gap-2 text-sm leading-6 text-stone-700 dark:text-stone-300">
-                      <Badge variant={typeVariant(item.type)} className="mt-0.5 shrink-0">
-                        {item.type}
-                      </Badge>
-                      <span className="min-w-0 flex-1">{item.content}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
           <Button variant="outline" size="sm" onClick={() => setOpen(false)}>
             关闭
           </Button>

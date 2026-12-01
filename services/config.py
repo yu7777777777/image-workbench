@@ -89,6 +89,15 @@ DEFAULT_THIRD_PARTY_APPS = {
     },
 }
 
+DEFAULT_SITE_ANNOUNCEMENT = {
+    "enabled": False,
+    "id": "",
+    "title": "",
+    "content": "",
+    "level": "info",
+    "updated_at": "",
+}
+
 DEFAULT_SHARED_PROFILES: list[dict[str, object]] = []
 
 
@@ -355,6 +364,21 @@ def _normalize_third_party_apps_settings(value: object) -> dict[str, object]:
             "enabled": _normalize_bool(canvas_source.get("enabled"), False),
             "url": str(canvas_source.get("url") or DEFAULT_THIRD_PARTY_APPS["infinite_canvas"]["url"]).strip(),
         },
+    }
+
+
+def _normalize_site_announcement(value: object) -> dict[str, object]:
+    source = value if isinstance(value, dict) else {}
+    level = str(source.get("level") or "info").strip().lower()
+    if level not in {"info", "important", "warning"}:
+        level = "info"
+    return {
+        "enabled": _normalize_bool(source.get("enabled"), False),
+        "id": str(source.get("id") or "").strip()[:64],
+        "title": str(source.get("title") or "").strip()[:80],
+        "content": str(source.get("content") or "").strip()[:4000],
+        "level": level,
+        "updated_at": str(source.get("updated_at") or "").strip()[:64],
     }
 
 
@@ -741,6 +765,7 @@ class ConfigStore:
         data["chat_completion_cache"] = self.get_chat_completion_cache_settings()
         data["proxy_runtime"] = self.get_public_proxy_runtime_settings()
         data["third_party_apps"] = self.get_third_party_apps_settings()
+        data["site_announcement"] = self.get_site_announcement()
         data["shared_profiles"] = self.get_shared_profiles()
         data["auth_registration_enabled"] = self.auth_registration_enabled
         data.pop("auth-key", None)
@@ -776,6 +801,9 @@ class ConfigStore:
     def get_third_party_apps_settings(self) -> dict[str, object]:
         return _normalize_third_party_apps_settings(self.data.get("third_party_apps"))
 
+    def get_site_announcement(self) -> dict[str, object]:
+        return _normalize_site_announcement(self.data.get("site_announcement"))
+
     def update(self, data: dict[str, object]) -> dict[str, object]:
         next_data = dict(self.data)
         next_data.update(dict(data or {}))
@@ -794,6 +822,8 @@ class ConfigStore:
             )
         if "third_party_apps" in next_data:
             next_data["third_party_apps"] = _normalize_third_party_apps_settings(next_data.get("third_party_apps"))
+        if "site_announcement" in next_data:
+            next_data["site_announcement"] = _normalize_site_announcement(next_data.get("site_announcement"))
         if "shared_profiles" in next_data:
             next_data["shared_profiles"] = _normalize_shared_profiles(next_data.get("shared_profiles"))
         if "proxy_runtime" in next_data:

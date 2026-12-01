@@ -9,7 +9,6 @@ import {
 } from '../../lib/agentSkill'
 import { EditIcon, PlusIcon } from '../icons'
 import { isPoolBuild } from '../../lib/accountPool'
-import { getWorkbenchOwner } from '../../lib/workbenchOwner'
 import CreativeLibraryLink from '../CreativeLibraryLink'
 import { useCreativePresets } from '../../hooks/useCreativePresets'
 
@@ -63,7 +62,7 @@ function AgentSkillEditor({
   const [presetId, setPresetId] = useState('')
   const [error, setError] = useState('')
   const [reading, setReading] = useState(false)
-  const canUseCreative = isPoolBuild && getWorkbenchOwner().startsWith('admin:')
+  const canUseCreative = isPoolBuild
   const presets = useCreativePresets(canUseCreative ? 'skill' : null)
   const validSkill = normalizeAgentSkill({ name, instructions })
 
@@ -146,7 +145,11 @@ function AgentSkillEditor({
                 setPresetId(item.id)
               }}>
                 <option value="" disabled>{presets.status === 'loading' ? '正在读取…' : presets.status === 'error' ? '收藏读取失败' : presets.items.length ? '选择收藏的技能' : '在创意广场收藏技能后可选'}</option>
-                {presets.items.map(({ id, display_title }) => <option key={id} value={id}>{display_title}</option>)}
+                {presets.items.map(({ id, display_title, tags }) => (
+                  <option key={id} value={id}>
+                    {tags?.length ? `${display_title} · ${tags.slice(0, 2).map((tag) => `#${tag}`).join(' ')}` : display_title}
+                  </option>
+                ))}
               </select>
             </label>
             {presets.status === 'error' && <button type="button" className="studio-agent-control self-start" onClick={presets.retry}>重试</button>}

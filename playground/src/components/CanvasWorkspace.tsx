@@ -13,7 +13,6 @@ import { getAgentTextApiProfile, isAgentTextApiProfile } from '../lib/apiProfile
 import { callAgentResponsesApi } from '../lib/agentApi'
 import { useCanvasProject } from '../hooks/useCanvasProject'
 import type { CanvasCreativeTransfer } from '../lib/creativeLibrary'
-import { getWorkbenchOwner } from '../lib/workbenchOwner'
 import { CanvasNodeCard } from './canvas/CanvasNodeCard'
 import { CanvasToolbar } from './canvas/CanvasToolbar'
 import { CanvasLibrary } from './canvas/CanvasLibrary'
@@ -803,7 +802,7 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
     <div className="canvas-help">{selected.length ? `${selected.length} 个已选 · Delete 移除 · 右键更多` : '拖动圆点连接 · 双击连线断开 · V 选择 / H 平移'}</div>
     {selected.length > 0 && <div className="canvas-selection-actions" data-canvas-ui role="toolbar" aria-label="选中节点操作"><strong>{selected.length} 个节点</strong><i /><button title="聚焦选中节点" aria-label="聚焦选中节点" onClick={focusSelected}><CanvasIcon name="focus" /><span>聚焦</span></button><button title="复制选中节点" aria-label="复制选中节点" onClick={duplicateSelected}><span>复制</span></button><button title="给选中节点分组" aria-label="给选中节点分组" disabled={selected.length < 2} onClick={groupSelected}><span>分组</span></button><button title="折叠或展开选中节点所属分组" aria-label="折叠或展开选中节点所属分组" disabled={!selected.some((id) => nodes.find((node) => node.id === id)?.groupId)} onClick={toggleSelectedGroups}><span>收起组</span></button><button title="解散选中节点所属分组" disabled={!selected.some((id) => nodes.find((node) => node.id === id)?.groupId)} onClick={ungroupSelected}>解散组</button><button title="锁定或解锁选中节点" aria-label="锁定或解锁选中节点" onClick={toggleSelectedLocked}><span>锁定</span></button><button className="is-danger" title="删除选中节点" aria-label="删除选中节点" onClick={removeSelected}><span>删除</span></button></div>}
     {libraryOpen && <CanvasLibrary onAdd={addHistoryImage} onClose={() => setLibraryOpen(false)} />}
-    {promptLibraryOpen && <CanvasPromptLibrary onUse={addPromptFromLibrary} onClose={() => setPromptLibraryOpen(false)} showCreativeLink={getWorkbenchOwner().startsWith('admin:')} />}
+    {promptLibraryOpen && <CanvasPromptLibrary onUse={addPromptFromLibrary} onClose={() => setPromptLibraryOpen(false)} showCreativeLink={isPoolBuild} />}
     {box && <div className="canvas-selection" style={{ left: Math.min(box.from.x, box.to.x), top: Math.min(box.from.y, box.to.y), width: Math.abs(box.from.x - box.to.x), height: Math.abs(box.from.y - box.to.y) }} />}
     {dropActive && <div className="canvas-drop-overlay"><CanvasIcon name="image" /><strong>松开，将图片放入画布</strong></div>}
     {menu && <div className="canvas-node-menu" data-canvas-ui style={{ left: menu.x, top: menu.y }}>{menuNode ? <>

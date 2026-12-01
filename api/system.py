@@ -4,10 +4,12 @@ import json
 import re
 import time
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Lock
+from typing import Literal
 from urllib.parse import quote
+from uuid import uuid4
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
@@ -51,6 +53,14 @@ class SettingsUpdateRequest(BaseModel):
 
 class UpgradeRequest(BaseModel):
     version: str
+
+
+class SiteAnnouncementUpdateRequest(BaseModel):
+    enabled: bool = False
+    title: str = ""
+    content: str = ""
+    level: Literal["info", "important", "warning"] = "info"
+    republish: bool = False
 
 
 # ===== 半自动升级助手（容器写触发文件，宿主机 server_upgrader.py 消费） =====
@@ -326,6 +336,60 @@ def create_router(app_version: str) -> APIRouter:
     async def get_third_party_apps(authorization: str | None = Header(default=None)):
         require_identity(authorization)
         return {"third_party_apps": config.get_third_party_apps_settings()}
+
+    @router.get("/api/announcement")
+    async def get_active_announcement(response: Response, authorization: str | None = Header(default=None)):
+        require_identity(authorization)
+        response.headers["Cache-Control"] = "private, no-store"
+        announcement = config.get_site_announcement()
+        if not announcement.get("enabled") or not str(announcement.get("content") or "").strip():
+            return {"announcement": None}
+        return {"announcement": announcement}
+
+    @router.get("/api/admin/announcement")
+    async def get_admin_announcement(response: Response, authorization: str | None = Header(default=None)):
+        require_admin(authorization)
+        response.headers["Cache-Control"] = "private, no-store"
+        return {"announcement": config.get_site_announcement()}
+
+    @router.put("/api/admin/announcement")
+    async def update_admin_announcement(
+        body: SiteAnnouncementUpdateRequest,
+        authorization: str | None = Header(default=None),
+    ):
+        require_admin(authorization)
+        title = body.title.strip()
+        content = body.content.strip()
+        if len(title) > 80:
+            raise HTTPException(status_code=400, detail={"error": "公告标题不能超过 80 个字符"})
+        if len(content) > 4000:
+            raise HTTPException(status_code=400, detail={"error": "公告内容不能超过 4000 个字符"})
+        if body.enabled and not content:
+            raise HTTPException(status_code=400, detail={"error": "启用公告前请填写公告内容"})
+
+        previous = config.get_site_announcement()
+        content_changed = (
+            title != str(previous.get("title") or "")
+            or content != str(previous.get("content") or "")
+            or body.level != str(previous.get("level") or "info")
+        )
+        re_enabled = body.enabled and not bool(previous.get("enabled"))
+        needs_new_id = bool(body.republish) or not str(previous.get("id") or "") or (body.enabled and (content_changed or re_enabled))
+        next_id = uuid4().hex[:12] if needs_new_id else str(previous.get("id") or "")
+        beijing_now = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M")
+        updated_at = beijing_now if (needs_new_id or content_changed or body.enabled != bool(previous.get("enabled"))) else str(previous.get("updated_at") or beijing_now)
+
+        config.update({
+            "site_announcement": {
+                "enabled": body.enabled,
+                "id": next_id,
+                "title": title,
+                "content": content,
+                "level": body.level,
+                "updated_at": updated_at,
+            }
+        })
+        return {"announcement": config.get_site_announcement()}
 
     @router.get("/api/shared-profiles")
     async def get_public_shared_profiles(authorization: str | None = Header(default=None)) -> dict[str, list[dict[str, object]]]:

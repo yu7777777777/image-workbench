@@ -708,6 +708,38 @@ export async function fetchThirdPartyApps() {
   return httpRequest<{ third_party_apps: ThirdPartyAppsSettings }>("/api/third-party-apps");
 }
 
+export type SiteAnnouncementLevel = "info" | "important" | "warning";
+
+export interface SiteAnnouncement {
+  enabled: boolean;
+  id: string;
+  title: string;
+  content: string;
+  level: SiteAnnouncementLevel;
+  updated_at: string;
+}
+
+export async function fetchActiveAnnouncement() {
+  return httpRequest<{ announcement: SiteAnnouncement | null }>("/api/announcement");
+}
+
+export async function fetchAdminAnnouncement() {
+  return httpRequest<{ announcement: SiteAnnouncement }>("/api/admin/announcement");
+}
+
+export async function updateAdminAnnouncement(payload: {
+  enabled: boolean;
+  title: string;
+  content: string;
+  level: SiteAnnouncementLevel;
+  republish?: boolean;
+}) {
+  return httpRequest<{ announcement: SiteAnnouncement }>("/api/admin/announcement", {
+    method: "PUT",
+    body: payload,
+  });
+}
+
 export async function fetchSharedProfiles() {
   return httpRequest<{ shared_profiles: SharedProfile[] }>("/api/shared-profiles");
 }

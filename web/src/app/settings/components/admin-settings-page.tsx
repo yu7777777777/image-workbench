@@ -6,6 +6,7 @@ import type { StoredAuthSession } from "@/store/auth";
 
 import { AccountSettingsCard } from "./account-settings-card";
 import { ApiDocsCard } from "./api-docs-card";
+import { AnnouncementSettingsCard } from "@/components/site-announcement";
 import { GallerySettingsCard } from "./gallery-settings-card";
 import { SettingsHeader } from "./settings-header";
 import { StandaloneChatSettingsCard } from "./standalone-chat-settings-card";
@@ -22,6 +23,7 @@ import { useSettingsStore } from "../store";
 
 const settingsTabs = [
   { value: "basic", title: "基础与模型" },
+  { value: "announcement", title: "站点公告" },
   { value: "workspace", title: "工作台" },
   { value: "chat", title: "独立对话" },
   { value: "keys", title: "账号管理" },
@@ -108,6 +110,9 @@ export default function AdminSettingsPageContent({
         </div>
         <TabsContent value="basic">
           <ConfigCard />
+        </TabsContent>
+        <TabsContent value="announcement">
+          <AnnouncementSettingsCard />
         </TabsContent>
         <TabsContent value="workspace">
           <GallerySettingsCard owner={owner} />

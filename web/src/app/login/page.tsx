@@ -138,7 +138,7 @@ export default function LoginPage() {
 
   return (
     <div className="grid min-h-[calc(100vh-1rem)] w-full place-items-center px-4 py-6">
-      <HeaderActions className="fixed top-4 right-4 z-10" />
+      <HeaderActions className="fixed top-4 right-4 z-10" versionMode="badge-only" />
       <Card className="w-full max-w-[460px] rounded-[28px] border-border bg-card shadow-[0_28px_90px_rgba(38,49,58,0.10)]">
         <CardContent className="space-y-6 p-6 sm:p-8">
           <div className="space-y-3.5 text-center">

@@ -29,7 +29,6 @@ import InputBatchBars from './input/inputBatchBars'
 import InputParamsPanel from './input/inputParamsPanel'
 import AgentSkillControl from './input/agentSkillControl'
 import CreativePromptControl from './input/creativePromptControl'
-import { getWorkbenchOwner } from '../lib/workbenchOwner'
 import { fetchQuotaData, type QuotaData } from '../lib/quota'
 import { fetchAvailableImageModelsResult, filterHiddenImageModels, getCachedAvailableImageModels } from '../lib/modelsCatalog'
 
@@ -1843,7 +1842,7 @@ export default function InputBar() {
           onDownloadSelected={handleDownloadSelected}
           onDeleteSelected={handleDeleteSelected}
         />
-        {isPoolBuild && !isAgentMode && !promptExpanded && !inCollectionOverview && getWorkbenchOwner().startsWith('admin:') && (
+        {isPoolBuild && !isAgentMode && !promptExpanded && !inCollectionOverview && (
           <div className="mb-2 flex flex-wrap justify-end gap-2" data-no-drag-select>
             <CreativePromptControl />
           </div>

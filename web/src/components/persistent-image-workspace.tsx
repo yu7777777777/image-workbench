@@ -66,7 +66,7 @@ function PersistentImageWorkspaceInner() {
 
   useEffect(() => {
     const target = frame.current?.contentWindow;
-    if (!ready || !isImageRoute || !creativeItemId || session?.role !== "admin" || !target) return;
+    if (!ready || !isImageRoute || !creativeItemId || !session || !target) return;
     const requestId = crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
     const receive = (event: MessageEvent) => {
       if (event.origin !== window.location.origin || event.source !== target) return;
@@ -79,7 +79,16 @@ function PersistentImageWorkspaceInner() {
       window.removeEventListener("message", receive);
       target.postMessage({ type: "cancel-creative-item", requestId }, window.location.origin);
     };
-  }, [ready, isImageRoute, creativeItemId, currentMode, session?.role, session?.subjectId, router]);
+  }, [ready, isImageRoute, creativeItemId, currentMode, session, router]);
+
+  // 当用户从创意广场或其他页面返回图片工作台时，通知常驻 iframe 刷新广场收藏状态。
+  useEffect(() => {
+    if (!ready || !isImageRoute || !session || !frame.current?.contentWindow) return;
+    frame.current.contentWindow.postMessage(
+      { type: "creative-favorites-sync" },
+      window.location.origin
+    );
+  }, [ready, isImageRoute, currentMode, session]);
 
   // Sync theme (dark/light) to iframe
   useEffect(() => {
@@ -152,7 +161,7 @@ function PersistentImageWorkspaceInner() {
       if (event.data?.type === "open-settings" && isImageRoute) {
         router.push("/settings/");
       }
-      if (event.data?.type === "open-creative-library" && isImageRoute && session.role === "admin") {
+      if (event.data?.type === "open-creative-library" && isImageRoute) {
         router.push("/creative/");
       }
     };
