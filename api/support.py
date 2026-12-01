@@ -3,6 +3,8 @@ from __future__ import annotations
 import math
 from collections import deque
 import os
+import re
+import sys
 from time import monotonic
 from pathlib import Path
 from threading import Event, Thread
@@ -10,8 +12,10 @@ from threading import Event, Thread
 from fastapi import HTTPException, Request
 
 from services.account_service import account_service
-from services.auth_service import SESSION_PREFIX, auth_service, can_use_auth_header
+from services.auth_service import auth_service, can_use_auth_header
 from services.config import config
+
+SESSION_PREFIX = str(getattr(sys.modules.get("services.auth_service"), "SESSION_PREFIX", "sess-"))
 
 BASE_DIR = Path(__file__).resolve().parents[1]
 WEB_DIST_DIR = BASE_DIR / "web_dist"
@@ -320,27 +324,97 @@ def start_limited_account_watcher(stop_event: Event) -> Thread:
     return thread
 
 
+_RSC_BUILD_ID_RE = re.compile(r'"buildId":"([^"]+)"|"S":(?:true|false),[^\n]*?"b":"([^"]+)"')
+
+
+def _extract_rsc_build_id(path: Path) -> str | None:
+    try:
+        if not path.is_file():
+            return None
+        content = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return None
+    match = _RSC_BUILD_ID_RE.search(content)
+    if not match:
+        return None
+    return match.group(1) or match.group(2)
+
+
+def _pick_freshest_rsc_candidate(
+    candidates: list[Path],
+    base_dir: Path,
+    anchor_files: tuple[Path, ...] = (),
+) -> Path | None:
+    valid: list[Path] = []
+    for candidate in candidates:
+        try:
+            candidate.resolve().relative_to(base_dir)
+        except ValueError:
+            continue
+        if candidate.is_file():
+            valid.append(candidate)
+    if len(valid) <= 1:
+        return valid[0] if valid else None
+
+    active_build_id: str | None = None
+    for anchor in anchor_files:
+        try:
+            anchor.resolve().relative_to(base_dir)
+        except ValueError:
+            continue
+        active_build_id = _extract_rsc_build_id(anchor)
+        if active_build_id:
+            break
+
+    if active_build_id:
+        matched = [c for c in valid if _extract_rsc_build_id(c) == active_build_id]
+        if len(matched) == 1:
+            return matched[0]
+        if matched:
+            valid = matched
+
+    return max(valid, key=lambda path: path.stat().st_mtime_ns)
+
+
 def resolve_web_asset(requested_path: str) -> Path | None:
     if not WEB_DIST_DIR.exists():
         return None
     clean_path = requested_path.strip("/")
     base_dir = WEB_DIST_DIR.resolve()
+    asset_name = Path(clean_path).name
+
+    # Linux 与 Windows 的 Next 静态导出分别生成扁平文件 __next.<seg>.__PAGE__.txt 与目录 __next.<seg>/__PAGE__.txt。
+    # 若历史目录尚未清理而两者并存，优先匹配当前部署 buildId，其次取最新修改时间，避免命中残留旧版本。
+    if clean_path and asset_name.startswith("__next.") and asset_name.endswith(".__PAGE__.txt"):
+        flat_candidate = base_dir / Path(clean_path)
+        nested_candidate = base_dir / clean_path.removesuffix(".__PAGE__.txt") / "__PAGE__.txt"
+        return _pick_freshest_rsc_candidate(
+            [flat_candidate, nested_candidate],
+            base_dir,
+            (flat_candidate.parent / "index.txt", base_dir / "index.txt"),
+        )
+
+    # Next 静态导出会按路由尾斜杠请求 route.txt 或 route/index.txt。
+    if clean_path and clean_path.endswith(".txt") and not asset_name.startswith("__next."):
+        if clean_path == "index.txt":
+            rsc_candidates = [base_dir / "index.txt"]
+        elif clean_path.endswith("/index.txt"):
+            rsc_candidates = [
+                base_dir / Path(clean_path),
+                base_dir / f"{clean_path[:-len('/index.txt')]}.txt",
+            ]
+        else:
+            rsc_candidates = [
+                base_dir / clean_path[:-4] / "index.txt",
+                base_dir / Path(clean_path),
+            ]
+        return _pick_freshest_rsc_candidate(rsc_candidates, base_dir, (base_dir / "index.txt",))
+
     candidates = [base_dir / "index.html"] if not clean_path else [
         base_dir / Path(clean_path),
         base_dir / clean_path / "index.html",
         base_dir / f"{clean_path}.html",
     ]
-    # webpack 导出目录中的页面数据也可由 Next 的扁平预取地址访问。
-    asset_name = Path(clean_path).name
-    if asset_name.startswith("__next.") and asset_name.endswith(".__PAGE__.txt"):
-        # 原位部署会保留旧文件。先读取当前目录式导出的产物，避免命中旧的扁平文件。
-        candidates.insert(0, base_dir / clean_path.removesuffix(".__PAGE__.txt") / "__PAGE__.txt")
-    # Next 静态导出会按路由尾斜杠请求 route.txt 或 route/index.txt。
-    elif clean_path.endswith(".txt") and not asset_name.startswith("__next."):
-        if clean_path.endswith("/index.txt"):
-            candidates.append(base_dir / f"{clean_path[:-len('/index.txt')]}.txt")
-        else:
-            candidates.insert(0, base_dir / clean_path[:-4] / "index.txt")
     for candidate in candidates:
         try:
             candidate.resolve().relative_to(base_dir)
