@@ -14,7 +14,13 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from services.auth_service import AuthPermissionError, auth_service, validate_new_auth_key
+from services.auth_service import (
+    AuthPermissionError,
+    AuthReviewConflictError,
+    RegistrationDecision,
+    auth_service,
+    validate_new_auth_key,
+)
 
 from api.support import (
     extract_bearer_token,
@@ -59,6 +65,10 @@ class UserKeyUpdateRequest(BaseModel):
     role: Literal["admin", "user"] | None = None
     password: str | None = None
     key: str | None = None
+
+
+class RegistrationReviewRequest(BaseModel):
+    decision: RegistrationDecision
 
 
 class ChangeSelfProfileRequest(BaseModel):
@@ -249,6 +259,8 @@ def create_router() -> APIRouter:
             raise HTTPException(status_code=400, detail={"error": "还没有检测到改动，请修改后再保存"})
         try:
             item = auth_service.update_user(key_id, updates, actor=actor)
+        except AuthReviewConflictError as exc:
+            raise HTTPException(status_code=409, detail={"error": str(exc)}) from exc
         except AuthPermissionError as exc:
             raise HTTPException(status_code=403, detail={"error": str(exc)}) from exc
         except ValueError as exc:
@@ -257,11 +269,30 @@ def create_router() -> APIRouter:
             raise HTTPException(status_code=404, detail={"error": "这个账号不存在，可能已经被删除"})
         return {"item": item, "items": auth_service.list_users()}
 
+    @router.post("/api/auth/users/{key_id}/registration-review")
+    async def review_registration(
+        key_id: str,
+        body: RegistrationReviewRequest,
+        authorization: str | None = Header(default=None),
+    ):
+        actor = require_admin(authorization)
+        try:
+            item = auth_service.review_registration(key_id, body.decision, actor=actor)
+        except AuthPermissionError as exc:
+            raise HTTPException(status_code=403, detail={"error": str(exc)}) from exc
+        except AuthReviewConflictError as exc:
+            raise HTTPException(status_code=409, detail={"error": str(exc)}) from exc
+        if item is None:
+            raise HTTPException(status_code=404, detail={"error": "这个账号不存在，可能已经被删除"})
+        return {"item": item}
+
     @router.post("/api/auth/users/{key_id}/api-key")
     async def rotate_user_api_key(key_id: str, authorization: str | None = Header(default=None)):
         actor = require_admin(authorization)
         try:
             item, raw_key = auth_service.rotate_api_key(key_id, actor=actor)
+        except AuthReviewConflictError as exc:
+            raise HTTPException(status_code=409, detail={"error": str(exc)}) from exc
         except AuthPermissionError as exc:
             raise HTTPException(status_code=403, detail={"error": str(exc)}) from exc
         except ValueError as exc:

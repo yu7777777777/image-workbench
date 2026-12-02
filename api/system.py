@@ -270,21 +270,21 @@ def create_router(app_version: str) -> APIRouter:
             raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
         return format_auth_session_payload(identity, app_version=app_version, token=token)
 
-    @router.post("/auth/register")
+    @router.post("/auth/register", status_code=202)
     async def register(body: RegisterRequest, request: Request):
         if not config.auth_registration_enabled:
             raise HTTPException(status_code=403, detail={"error": "当前未开放注册，请联系管理员创建账号"})
         if not register_limiter.check_and_record(_request_client_ip(request)):
             raise HTTPException(status_code=429, detail={"error": "注册请求过于频繁，请稍后再试"})
         try:
-            identity, token = support.auth_service.register_user(
+            support.auth_service.register_user(
                 username=body.username,
                 password=body.password,
                 name=body.name,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
-        return format_auth_session_payload(identity, app_version=app_version, token=token)
+        return {"status": "pending", "message": "注册申请已提交，管理员审核通过后即可登录。"}
 
     @router.post("/auth/login")
     async def login(request: Request, authorization: str | None = Header(default=None)):

@@ -33,6 +33,8 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [showAdminKey, setShowAdminKey] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [registrationNotice, setRegistrationNotice] = useState("");
+  const [submissionError, setSubmissionError] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -59,6 +61,8 @@ export default function LoginPage() {
 
   const switchMode = (nextMode: AuthMode) => {
     setMode(nextMode);
+    setRegistrationNotice("");
+    setSubmissionError("");
     setPassword("");
     setConfirmPassword("");
     setShowPassword(false);
@@ -90,28 +94,32 @@ export default function LoginPage() {
     }
 
     setIsSubmitting(true);
+    setRegistrationNotice("");
+    setSubmissionError("");
     try {
+      if (mode === "register") {
+        const result = await registerAccount(normalizedUsername, password);
+        switchMode("login");
+        setRegistrationNotice(result.message);
+        return;
+      }
+
       const data = mode === "setup-admin"
         ? await setupSuperAdmin({
             admin_key: adminKey.trim(),
             username: normalizedUsername,
             password,
           })
-        : mode === "register"
-          ? await registerAccount(normalizedUsername, password)
-          : await loginWithPassword(normalizedUsername, password);
+        : await loginWithPassword(normalizedUsername, password);
 
       const session = buildStoredSessionFromResponse(data);
       await setStoredAuthSession(session);
       if (mode === "setup-admin") {
         toast.success("超级管理员账号已初始化");
-      } else if (mode === "register") {
-        toast.success("注册成功，欢迎使用");
       }
       router.replace(getDefaultRouteForRole(session.role));
     } catch (error) {
-      const message = error instanceof Error ? error.message : "操作失败，请重试";
-      toast.error(message);
+      setSubmissionError(error instanceof Error ? error.message : "操作失败，请重试");
     } finally {
       setIsSubmitting(false);
     }
@@ -133,7 +141,7 @@ export default function LoginPage() {
   const subtitle = mode === "setup-admin"
     ? "首次使用账号密码登录，请验证原管理员密钥并设置超级管理员账号。"
     : mode === "register"
-      ? "创建您的个人账号，立即进入图片工作台与独立对话。"
+      ? "提交注册申请，管理员审核通过后即可登录。"
       : "使用用户名和密码登录，继续使用图片创作与管理功能。";
 
   return (
@@ -156,6 +164,7 @@ export default function LoginPage() {
                 role="tab"
                 aria-selected={mode === "login"}
                 onClick={() => switchMode("login")}
+                disabled={isSubmitting}
                 className={`h-9 rounded-xl text-sm font-medium transition-colors ${
                   mode === "login"
                     ? "bg-card text-foreground shadow-xs"
@@ -169,6 +178,7 @@ export default function LoginPage() {
                 role="tab"
                 aria-selected={mode === "register"}
                 onClick={() => switchMode("register")}
+                disabled={isSubmitting}
                 className={`h-9 rounded-xl text-sm font-medium transition-colors ${
                   mode === "register"
                     ? "bg-card text-foreground shadow-xs"
@@ -178,6 +188,12 @@ export default function LoginPage() {
                 注册账号
               </button>
             </div>
+          ) : null}
+
+          {registrationNotice ? (
+            <p role="status" className="rounded-xl bg-primary/10 px-4 py-3 text-sm leading-6 text-foreground">
+              {registrationNotice}
+            </p>
           ) : null}
 
           <form
@@ -285,13 +301,17 @@ export default function LoginPage() {
               </div>
             ) : null}
 
+            {submissionError ? (
+              <p role="alert" className="text-sm leading-6 text-destructive">{submissionError}</p>
+            ) : null}
+
             <Button
               type="submit"
               className="mt-2 h-12 w-full rounded-2xl bg-primary text-primary-foreground hover:bg-primary/90"
               disabled={isSubmitting}
             >
               {isSubmitting ? <LoaderCircle className="size-4 animate-spin" /> : null}
-              {mode === "setup-admin" ? "完成初始化并登录" : mode === "register" ? "注册并登录" : "登录"}
+              {mode === "setup-admin" ? "完成初始化并登录" : mode === "register" ? "提交注册申请" : "登录"}
             </Button>
 
             {needsAdminSetup ? (

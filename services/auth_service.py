@@ -15,6 +15,7 @@ from services.config import config
 from services.storage.base import StorageBackend
 
 AuthRole = Literal["admin", "user"]
+RegistrationDecision = Literal["approved", "rejected"]
 
 SUPER_ADMIN_ID = "admin"
 SESSION_PREFIX = "sess-"
@@ -32,7 +33,11 @@ class AuthPermissionError(Exception):
 
 
 class AuthDisabledError(Exception):
-    """账号已被禁用时抛出（映射 HTTP 403）。"""
+    """账号暂不能登录时抛出（映射 HTTP 403）。"""
+
+
+class AuthReviewConflictError(Exception):
+    """账号当前状态不允许执行此操作（映射 HTTP 409）。"""
 
 
 def can_use_auth_header(key: str) -> bool:
@@ -192,6 +197,9 @@ class AuthService:
         password_updated_at = self._clean(raw.get("password_updated_at")) or None
         key_prefix = self._clean(raw.get("key_prefix"))
         legacy_key_disabled = bool(raw.get("legacy_key_disabled", False))
+        review_status = "approved" if is_super_admin else self._clean(raw.get("review_status", "approved"))
+        if review_status not in {"pending", "approved", "rejected"}:
+            review_status = "rejected"
         return {
             "id": item_id,
             "owner_key": owner_key,
@@ -199,7 +207,8 @@ class AuthService:
             "name": name,
             "role": role,
             "is_super_admin": is_super_admin,
-            "enabled": True if is_super_admin else bool(raw.get("enabled", True)),
+            "enabled": review_status == "approved" and (is_super_admin or bool(raw.get("enabled", True))),
+            "review_status": review_status,
             "password_hash": password_hash,
             "key_hash": key_hash,
             "key_prefix": key_prefix,
@@ -332,6 +341,7 @@ class AuthService:
             "role": item.get("role"),
             "is_super_admin": bool(item.get("is_super_admin", False)),
             "enabled": bool(item.get("enabled", True)),
+            "review_status": item.get("review_status", "approved"),
             "has_password": bool(self._clean(item.get("password_hash"))),
             "has_api_key": has_personal_key or legacy_active,
             "api_key_prefix": prefix,
@@ -645,7 +655,7 @@ class AuthService:
             session_token = self._create_session_locked(SUPER_ADMIN_ID)
             return self._public_item(item), session_token
 
-    def register_user(self, *, username: str, password: str, name: str = "") -> tuple[dict[str, object], str]:
+    def register_user(self, *, username: str, password: str, name: str = "") -> None:
         with self._lock:
             self._reload_locked()
             normalized_username = validate_username(username)
@@ -662,20 +672,41 @@ class AuthService:
                 "name": display_name,
                 "role": "user",
                 "is_super_admin": False,
-                "enabled": True,
+                "enabled": False,
+                "review_status": "pending",
                 "password_hash": password_hash,
                 "key_hash": "",
                 "key_prefix": "",
                 "legacy_key_disabled": False,
                 "created_at": now,
-                "last_login_at": now,
-                "last_used_at": now,
+                "last_login_at": None,
+                "last_used_at": None,
                 "password_updated_at": now,
             }
             self._items.append(item)
             self._save()
-            session_token = self._create_session_locked(item_id)
-            return self._public_item(item), session_token
+
+    def review_registration(
+        self,
+        user_id: str,
+        decision: RegistrationDecision,
+        *,
+        actor: dict[str, object],
+    ) -> dict[str, object] | None:
+        if actor.get("role") != "admin":
+            raise AuthPermissionError("需要管理员权限才能审核注册申请")
+        with self._lock:
+            self._reload_locked()
+            item = self._find_item_locked(user_id)
+            if item is None:
+                return None
+            self._assert_can_manage_target(item, actor=actor)
+            if item.get("review_status") != "pending":
+                raise AuthReviewConflictError("该账号没有待审核的注册申请，请刷新列表")
+            item["review_status"] = decision
+            item["enabled"] = decision == "approved"
+            self._save()
+            return self._public_item(item)
 
     def authenticate_password(self, username: str, password: str) -> tuple[dict[str, object], str] | None:
         candidate_user = self._clean(username).lower()
@@ -689,6 +720,10 @@ class AuthService:
                 stored_pw = self._clean(item.get("password_hash"))
                 if not stored_pw or not verify_password(password, stored_pw):
                     return None
+                if item.get("review_status") == "pending":
+                    raise AuthDisabledError("账号正在等待管理员审核，审核通过后即可登录")
+                if item.get("review_status") == "rejected":
+                    raise AuthDisabledError("注册申请未通过审核，请联系管理员")
                 if not bool(item.get("enabled", True)):
                     raise AuthDisabledError("该账号已被禁用，请联系管理员")
                 now = _now_iso()
@@ -856,6 +891,9 @@ class AuthService:
                 disabling=disabling,
             )
 
+            if current.get("review_status") != "approved":
+                raise AuthReviewConflictError("请先通过注册审核，再修改账号")
+
             next_item = dict(current)
             revoke_sessions = False
 
@@ -952,6 +990,8 @@ class AuthService:
             target = self._items[index]
             if actor is not None and self._clean(actor.get("id")) != normalized_id:
                 self._assert_can_manage_target(target, actor=actor)
+            if target.get("review_status", "approved") != "approved":
+                raise AuthReviewConflictError("请先通过注册审核，再生成 API Key")
             raw_key, key_hash, key_prefix = self._generate_unique_api_key_locked(exclude_id=normalized_id)
             next_item = dict(target)
             next_item["key_hash"] = key_hash

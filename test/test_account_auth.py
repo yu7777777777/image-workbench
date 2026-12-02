@@ -115,50 +115,92 @@ def test_super_admin_setup_login_logout_and_persistence(tmp_path: Path, monkeypa
         assert rel.json()["is_super_admin"] is True
 
 
-def test_registration_toggle_and_direct_registration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    app, _, _, _ = _build_test_app(tmp_path, monkeypatch, use_sqlite=True)
+@pytest.mark.parametrize("use_sqlite", [False, True])
+def test_registration_requires_admin_review(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_sqlite: bool):
+    app, _, storage, _ = _build_test_app(tmp_path, monkeypatch, use_sqlite=use_sqlite)
     with TestClient(app) as client:
         super_token = client.post("/auth/setup-admin", json={
             "admin_key": BOOT_ADMIN_KEY,
             "username": "superone",
             "password": "SuperPassword1!",
         }).json()["token"]
+        super_headers = _auth_header(super_token)
+        alice_login = {"username": "alice", "password": "UserPass123"}
+        short_login = {"username": "1", "password": "1"}
+        assert client.post("/auth/register", json=alice_login).status_code == 403
 
-        # Closed by default
-        blocked = client.post("/auth/register", json={"username": "alice", "password": "UserPass123"})
-        assert blocked.status_code == 403
+        for username, role in [("reviewer", "admin"), ("member", "user")]:
+            created = client.post("/api/auth/users", headers=super_headers, json={
+                "username": username, "password": "UserPass123", "role": role,
+            })
+            assert created.json()["item"]["review_status"] == "approved"
+        reviewer = client.post("/auth/login", json={"username": "reviewer", "password": "UserPass123"})
+        member = client.post("/auth/login", json={"username": "member", "password": "UserPass123"})
+        reviewer_headers = _auth_header(reviewer.json()["token"])
+        member_headers = _auth_header(member.json()["token"])
 
-        # Open registration
-        opened = client.post("/api/auth/settings", headers=_auth_header(super_token), json={"registration_enabled": True})
-        assert opened.status_code == 200
-        assert opened.json()["registration_enabled"] is True
+        assert client.post("/api/auth/settings", headers=super_headers, json={"registration_enabled": True}).status_code == 200
         assert client.get("/auth/config").json()["registration_enabled"] is True
+        saved_session_count = len(storage.load_auth_sessions())
+        for credentials in (alice_login, short_login):
+            submitted = client.post("/auth/register", json={**credentials, "review_status": "approved", "role": "admin"})
+            assert submitted.status_code == 202
+            assert submitted.json() == {
+                "status": "pending", "message": "注册申请已提交，管理员审核通过后即可登录。",
+            }
+        assert len(storage.load_auth_sessions()) == saved_session_count
+        assert client.post("/auth/register", json={**alice_login, "username": "Alice"}).status_code == 400
 
-        # Register directly & immediately active (supports short passwords and usernames without length limits)
-        reg = client.post("/auth/register", json={"username": "1", "password": "1"})
-        assert reg.status_code == 200
-        short_user = reg.json()
-        assert short_user["username"] == "1"
-        assert client.post("/auth/login", json={"username": "1", "password": "1"}).status_code == 200
-
-        reg = client.post("/auth/register", json={"username": "alice", "password": "UserPass123"})
-        assert reg.status_code == 200
-        alice = reg.json()
+        fresh_service = AuthService(storage)
+        monkeypatch.setattr(accounts, "auth_service", fresh_service)
+        monkeypatch.setattr(support, "auth_service", fresh_service)
+        items = client.get("/api/auth/users", headers=reviewer_headers).json()["items"]
+        by_username = {item["username"]: item for item in items}
+        alice, short_user = by_username["alice"], by_username["1"]
+        assert alice["review_status"] == "pending"
         assert alice["role"] == "user"
-        assert alice["is_super_admin"] is False
-        assert alice["owner_key"] == f"user:{alice['subject_id']}"
-        assert alice["has_password"] is True
+        assert alice["enabled"] is False
         assert alice["has_api_key"] is False
-        assert client.get("/auth/me", headers=_auth_header(alice["token"])).status_code == 200
+        assert alice["last_login_at"] is None
+        alice_url = f"/api/auth/users/{alice['id']}"
+        review_url = f"{alice_url}/registration-review"
+        decision = {"decision": "approved"}
+        assert client.post(review_url, json=decision).status_code == 401
+        assert client.post(review_url, headers=member_headers, json=decision).status_code == 403
+        assert client.post(alice_url, headers=reviewer_headers, json={"enabled": True}).status_code == 409
+        assert client.post(f"{alice_url}/api-key", headers=reviewer_headers).status_code == 409
+        assert client.post("/auth/login", json={**alice_login, "password": "wrong"}).status_code == 401
+        pending = client.post("/auth/login", json=alice_login)
+        assert pending.status_code == 403
+        assert "等待管理员审核" in pending.json()["detail"]["error"]
+        assert len(storage.load_auth_sessions()) == saved_session_count
 
-        # Duplicate username (case-insensitive) rejected
-        dup = client.post("/auth/register", json={"username": "Alice", "password": "UserPass123"})
-        assert dup.status_code == 400
+        assert client.post("/api/auth/settings", headers=super_headers, json={"registration_enabled": False}).status_code == 200
+        assert client.post("/auth/register", json={**alice_login, "username": "bob"}).status_code == 403
+        approved = client.post(review_url, headers=reviewer_headers, json=decision)
+        assert approved.status_code == 200
+        assert approved.json()["item"]["review_status"] == "approved"
+        assert approved.json()["item"]["enabled"] is True
+        assert client.post(review_url, headers=super_headers, json={"decision": "rejected"}).status_code == 409
 
-        # Close registration again
-        closed = client.post("/api/auth/settings", headers=_auth_header(super_token), json={"registration_enabled": False})
-        assert closed.status_code == 200
-        assert client.post("/auth/register", json={"username": "bob", "password": "UserPass123"}).status_code == 403
+        logged_in = client.post("/auth/login", json=alice_login)
+        assert logged_in.status_code == 200
+        identity = logged_in.json()
+        assert identity["owner_key"] == f"user:{alice['id']}"
+        alice_headers = _auth_header(identity["token"])
+        assert client.get("/auth/me", headers=alice_headers).status_code == 200
+        assert client.post("/api/auth/self/api-key", headers=alice_headers).status_code == 200
+
+        short_url = f"/api/auth/users/{short_user['id']}"
+        refused = client.post(f"{short_url}/registration-review", headers=super_headers, json={"decision": "rejected"})
+        assert refused.status_code == 200
+        assert refused.json()["item"]["review_status"] == "rejected"
+        assert refused.json()["item"]["enabled"] is False
+        assert client.post(short_url, headers=super_headers, json={"enabled": True}).status_code == 409
+        assert client.post(f"{short_url}/registration-review", headers=super_headers, json=decision).status_code == 409
+        rejected = client.post("/auth/login", json=short_login)
+        assert rejected.status_code == 403
+        assert "未通过审核" in rejected.json()["detail"]["error"]
 
 
 def test_role_hierarchy_and_owner_key_stability_on_promotion(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -356,5 +398,5 @@ def test_legacy_user_migration_and_register_rate_limit(tmp_path: Path, monkeypat
             client.post("/auth/register", json={"username": f"rateuser{i}", "password": "UserPass123"}).status_code
             for i in range(11)
         ]
-        assert statuses[:10] == [200] * 10
+        assert statuses[:10] == [202] * 10
         assert statuses[10] == 429
