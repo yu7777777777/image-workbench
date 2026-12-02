@@ -364,6 +364,7 @@ export type UserKey = {
   role: AuthRole;
   is_super_admin?: boolean;
   enabled: boolean;
+  review_status?: "pending" | "approved" | "rejected";
   has_password?: boolean;
   has_api_key?: boolean;
   api_key_prefix?: string;
@@ -404,7 +405,7 @@ export async function loginWithPassword(username: string, password: string) {
 }
 
 export async function registerAccount(username: string, password: string, name?: string) {
-  return httpRequest<LoginResponse>("/auth/register", {
+  return httpRequest<{ status: "pending"; message: string }>("/auth/register", {
     method: "POST",
     body: { username: username.trim(), password, ...(name?.trim() ? { name: name.trim() } : {}) },
     redirectOnUnauthorized: false,
@@ -962,6 +963,13 @@ export async function updateUserKey(
   return httpRequest<{ item: UserKey; items: UserKey[] }>(`/api/auth/users/${keyId}`, {
     method: "POST",
     body: updates,
+  });
+}
+
+export async function reviewUserRegistration(userId: string, decision: "approved" | "rejected") {
+  return httpRequest<{ item: UserKey }>(`/api/auth/users/${userId}/registration-review`, {
+    method: "POST",
+    body: { decision },
   });
 }
 

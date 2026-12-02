@@ -9,6 +9,7 @@ import {
   LoaderCircle,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Shield,
   ShieldOff,
@@ -35,6 +36,7 @@ import {
   deleteUserKey,
   fetchAuthSettings,
   fetchUserKeys,
+  reviewUserRegistration,
   updateAuthSettings,
   updateUserKey,
   type AuthRole,
@@ -46,7 +48,7 @@ type UserKeysCardProps = {
   session: StoredAuthSession;
 };
 
-type FilterTab = "all" | "admin" | "user" | "disabled";
+type FilterTab = "all" | "pending" | "admin" | "user" | "disabled";
 
 function formatDateTime(value?: string | null) {
   if (!value) {
@@ -85,6 +87,7 @@ export function UserKeysCard({ session }: UserKeysCardProps) {
   const [pendingIds, setPendingIds] = useState<Set<string>>(() => new Set());
   const [revealedKey, setRevealedKey] = useState("");
   const [deletingItem, setDeletingItem] = useState<UserKey | null>(null);
+  const [rejectingItem, setRejectingItem] = useState<UserKey | null>(null);
   const [editingItem, setEditingItem] = useState<UserKey | null>(null);
   const [editUsername, setEditUsername] = useState("");
   const [editName, setEditName] = useState("");
@@ -111,12 +114,16 @@ export function UserKeysCard({ session }: UserKeysCardProps) {
     void load();
   }, []);
 
+  const pendingCount = items.filter((item) => item.review_status === "pending").length;
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
     return items.filter((item) => {
       if (filter === "admin" && item.role !== "admin") return false;
       if (filter === "user" && item.role !== "user") return false;
-      if (filter === "disabled" && item.enabled) return false;
+      if (filter === "pending" && item.review_status !== "pending") return false;
+      if (filter === "disabled" && (item.enabled || item.review_status === "pending" || item.review_status === "rejected")) {
+        return false;
+      }
       if (!q) return true;
       const haystack = `${item.username || ""} ${item.name || ""}`.toLowerCase();
       return haystack.includes(q);
@@ -221,6 +228,21 @@ export function UserKeysCard({ session }: UserKeysCardProps) {
     }
   };
 
+  const handleReview = async (item: UserKey, decision: "approved" | "rejected") => {
+    if (pendingIds.has(item.id)) return;
+    setItemPending(item.id, true);
+    try {
+      const { item: reviewed } = await reviewUserRegistration(item.id, decision);
+      setItems((current) => current.map((entry) => (entry.id === reviewed.id ? reviewed : entry)));
+      if (decision === "rejected") setRejectingItem(null);
+      toast.success(decision === "approved" ? "已通过审核，申请人现在可以登录" : "已拒绝注册申请");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "审核失败，请重试");
+    } finally {
+      setItemPending(item.id, false);
+    }
+  };
+
   const handleDelete = async () => {
     if (!deletingItem) return;
     const item = deletingItem;
@@ -308,8 +330,8 @@ export function UserKeysCard({ session }: UserKeysCardProps) {
                 </div>
                 <p className="text-xs leading-5 text-muted-foreground">
                   {registrationEnabled
-                    ? "当前已开放注册，访客在登录页输入用户名和密码即可直接注册使用。"
-                    : "默认关闭注册，访客无法自行注册，仅管理员可在下方创建账号。"}
+                    ? "访客可在登录页提交注册申请，管理员审核通过后即可登录。"
+                    : "访客暂时无法提交新申请，已有申请仍可审核。"}
                 </p>
               </div>
             </div>
@@ -348,13 +370,25 @@ export function UserKeysCard({ session }: UserKeysCardProps) {
                   </p>
                 </div>
               </div>
-              <Button
-                className="h-9 rounded-xl bg-primary px-4 text-primary-foreground hover:bg-primary/90"
-                onClick={() => setIsCreateOpen(true)}
-              >
-                <Plus className="size-4" />
-                创建账号
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="h-9 rounded-xl"
+                  onClick={() => void load()}
+                  disabled={isLoading || pendingIds.size > 0}
+                >
+                  <RefreshCw className="size-4" />
+                  刷新列表
+                </Button>
+                <Button
+                  className="h-9 rounded-xl bg-primary px-4 text-primary-foreground hover:bg-primary/90"
+                  onClick={() => setIsCreateOpen(true)}
+                >
+                  <Plus className="size-4" />
+                  创建账号
+                </Button>
+              </div>
             </div>
 
             {revealedKey ? (
@@ -389,6 +423,7 @@ export function UserKeysCard({ session }: UserKeysCardProps) {
               <div className="flex flex-wrap items-center gap-1.5">
                 {([
                   ["all", "全部"],
+                  ["pending", pendingCount ? `待审核 (${pendingCount})` : "待审核"],
                   ["admin", "管理员"],
                   ["user", "普通用户"],
                   ["disabled", "已禁用"],
@@ -396,6 +431,7 @@ export function UserKeysCard({ session }: UserKeysCardProps) {
                   <button
                     key={value}
                     type="button"
+                    aria-pressed={filter === value}
                     onClick={() => setFilter(value)}
                     className={`h-8 rounded-lg px-3 text-xs font-medium transition-colors ${
                       filter === value
@@ -415,12 +451,18 @@ export function UserKeysCard({ session }: UserKeysCardProps) {
               </div>
             ) : filteredItems.length === 0 ? (
               <div className="rounded-xl bg-muted/40 px-6 py-10 text-center text-sm text-muted-foreground">
-                {items.length === 0 ? "暂无账号记录，点击右上角「创建账号」即可新增。" : "没有匹配的账号。"}
+                {filter === "pending" && !search.trim()
+                  ? "暂无待审核的注册申请。"
+                  : items.length === 0
+                    ? "暂无账号记录，点击「创建账号」即可新增。"
+                    : "没有匹配的账号。"}
               </div>
             ) : (
               <div className="space-y-3">
                 {filteredItems.map((item) => {
-                  const isPending = pendingIds.has(item.id);
+                  const isPending = isLoading || pendingIds.has(item.id);
+                  const isAwaitingReview = item.review_status === "pending";
+                  const isRejected = item.review_status === "rejected";
                   const manageable = canManageItem(item);
                   const isSelf = item.id === session.subjectId;
                   return (
@@ -432,7 +474,7 @@ export function UserKeysCard({ session }: UserKeysCardProps) {
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="truncate text-sm font-semibold text-foreground">{item.name}</span>
                           {item.username ? (
-                            <span className="font-mono text-xs text-muted-foreground">@{item.username}</span>
+                            <span className="min-w-0 break-all font-mono text-xs text-muted-foreground">@{item.username}</span>
                           ) : (
                             <Badge variant="outline" className="rounded-md text-[11px] text-amber-600 border-amber-300">
                               旧密钥账号（未设密码）
@@ -453,9 +495,13 @@ export function UserKeysCard({ session }: UserKeysCardProps) {
                               普通用户
                             </Badge>
                           )}
-                          {!item.enabled ? (
-                            <Badge variant="secondary" className="rounded-md text-rose-600">
-                              已禁用
+                          {isAwaitingReview ? (
+                            <Badge variant="secondary" className="rounded-md text-amber-700 dark:text-amber-300">
+                              待审核
+                            </Badge>
+                          ) : !item.enabled ? (
+                            <Badge variant="secondary" className="rounded-md text-rose-600 dark:text-rose-400">
+                              {isRejected ? "审核未通过" : "已禁用"}
                             </Badge>
                           ) : null}
                           {isSelf ? (
@@ -465,67 +511,98 @@ export function UserKeysCard({ session }: UserKeysCardProps) {
                           ) : null}
                         </div>
                         <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                          <span>创建 {formatDateTime(item.created_at)}</span>
-                          <span>最近登录 {formatDateTime(item.last_login_at)}</span>
-                          <span>API Key：{item.has_api_key ? (item.api_key_prefix || "已配置") : "未生成"}</span>
+                          <span>{isAwaitingReview || isRejected ? "申请于" : "创建"} {formatDateTime(item.created_at)}</span>
+                          {!isAwaitingReview && !isRejected ? (
+                            <>
+                              <span>最近登录 {formatDateTime(item.last_login_at)}</span>
+                              <span>API Key：{item.has_api_key ? (item.api_key_prefix || "已配置") : "未生成"}</span>
+                            </>
+                          ) : null}
                         </div>
                       </div>
 
-                      {manageable ? (
+                      {manageable && isAwaitingReview ? (
                         <div className="flex flex-wrap items-center gap-2">
                           <Button
                             type="button"
-                            variant="outline"
                             size="sm"
                             className="h-8 rounded-lg px-3"
-                            onClick={() => openEditDialog(item)}
+                            onClick={() => void handleReview(item, "approved")}
                             disabled={isPending}
                           >
-                            {isPending ? <LoaderCircle className="size-3.5 animate-spin" /> : <Pencil className="size-3.5" />}
-                            编辑 / 改密
+                            {isPending ? <LoaderCircle className="size-3.5 animate-spin" /> : <CheckCircle2 className="size-3.5" />}
+                            通过审核
                           </Button>
-                          {session.isSuperAdmin ? (
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              className="h-8 rounded-lg px-3"
-                              onClick={() => void handleToggleAdminRole(item)}
-                              disabled={isPending}
-                            >
-                              {item.role === "admin" ? (
-                                <>
-                                  <ShieldOff className="size-3.5" />
-                                  撤销管理员
-                                </>
-                              ) : (
-                                <>
-                                  <Shield className="size-3.5" />
-                                  设为管理员
-                                </>
-                              )}
-                            </Button>
-                          ) : null}
                           <Button
                             type="button"
                             variant="outline"
                             size="sm"
                             className="h-8 rounded-lg px-3"
-                            onClick={() => void handleToggleEnabled(item)}
-                            disabled={isPending || isSelf}
+                            onClick={() => setRejectingItem(item)}
+                            disabled={isPending}
                           >
-                            {item.enabled ? (
-                              <>
-                                <Ban className="size-3.5" />
-                                禁用
-                              </>
-                            ) : (
-                              <>
-                                <CheckCircle2 className="size-3.5" />
-                                启用
-                              </>
-                            )}
+                            拒绝
                           </Button>
+                        </div>
+                      ) : manageable ? (
+                        <div className="flex flex-wrap items-center gap-2">
+                          {!isRejected ? (
+                            <>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className="h-8 rounded-lg px-3"
+                                onClick={() => openEditDialog(item)}
+                                disabled={isPending}
+                              >
+                                {isPending ? <LoaderCircle className="size-3.5 animate-spin" /> : <Pencil className="size-3.5" />}
+                                编辑 / 改密
+                              </Button>
+                              {session.isSuperAdmin ? (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  className="h-8 rounded-lg px-3"
+                                  onClick={() => void handleToggleAdminRole(item)}
+                                  disabled={isPending}
+                                >
+                                  {item.role === "admin" ? (
+                                    <>
+                                      <ShieldOff className="size-3.5" />
+                                      撤销管理员
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Shield className="size-3.5" />
+                                      设为管理员
+                                    </>
+                                  )}
+                                </Button>
+                              ) : null}
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className="h-8 rounded-lg px-3"
+                                onClick={() => void handleToggleEnabled(item)}
+                                disabled={isPending || isSelf}
+                              >
+                                {item.enabled ? (
+                                  <>
+                                    <Ban className="size-3.5" />
+                                    禁用
+                                  </>
+                                ) : (
+                                  <>
+                                    <CheckCircle2 className="size-3.5" />
+                                    启用
+                                  </>
+                                )}
+                              </Button>
+                            </>
+                          ) : null}
                           {!isSelf ? (
                             <Button
                               type="button"
@@ -636,6 +713,37 @@ export function UserKeysCard({ session }: UserKeysCardProps) {
             <Button type="button" className="h-9 rounded-xl bg-primary px-4 text-primary-foreground hover:bg-primary/90" onClick={() => void handleCreate()} disabled={isCreating}>
               {isCreating ? <LoaderCircle className="size-4 animate-spin" /> : <Plus className="size-4" />}
               创建账号
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(rejectingItem)} onOpenChange={(open) => {
+        if (!open && rejectingItem && !pendingIds.has(rejectingItem.id)) setRejectingItem(null);
+      }}>
+        <DialogContent className="rounded-2xl p-6 sm:max-w-md">
+          <DialogHeader className="gap-2">
+            <DialogTitle>拒绝注册申请</DialogTitle>
+            <DialogDescription className="break-words text-sm leading-6">
+              确认拒绝「{rejectingItem?.username}」的注册申请？申请人登录时会看到审核未通过的提示。
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => setRejectingItem(null)}
+              disabled={rejectingItem ? pendingIds.has(rejectingItem.id) : false}
+            >
+              取消
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={() => rejectingItem && void handleReview(rejectingItem, "rejected")}
+              disabled={!rejectingItem || pendingIds.has(rejectingItem.id)}
+            >
+              确认拒绝
             </Button>
           </DialogFooter>
         </DialogContent>
