@@ -87,6 +87,15 @@ def response_image_tool(body: dict[str, Any]) -> dict[str, object]:
     return {}
 
 
+def response_image_model(body: dict[str, Any]) -> str:
+    # The tool can point to an image model independently of the conversation model.
+    tool_model = str(response_image_tool(body).get("model") or "").strip()
+    if is_supported_image_model(tool_model):
+        return tool_model
+    request_model = str(body.get("model") or "").strip()
+    return request_model if is_supported_image_model(request_model) else "gpt-image-2"
+
+
 def extract_response_image(input_value: object) -> tuple[bytes, str] | None:
     if isinstance(input_value, dict):
         if str(input_value.get("type") or "").strip() == "input_image":
@@ -508,20 +517,14 @@ def response_events(body: dict[str, Any]) -> Iterator[dict[str, Any]]:
         images = None
     input_image_tokens = count_image_content_tokens(_input_image_parts(body.get("input")), model)
     tool = response_image_tool(body)
-    # Responses requests use the top-level model for the conversation (for
-    # example ``auto``), while the image_generation tool may select a
-    # different account-pool image model.  Route image work by the tool model
-    # instead of sending the conversation model to the image pool.
-    image_model = str(tool.get("model") or "").strip()
-    if not is_supported_image_model(image_model):
-        image_model = model if is_supported_image_model(model) else "gpt-image-2"
     image_outputs = stream_image_outputs_with_pool(ConversationRequest(
         prompt=prompt,
-        model=image_model,
+        model=response_image_model(body),
         size=tool.get("size"),
         quality=str(tool.get("quality") or "auto"),
         response_format="b64_json",
         images=images,
+        image_timing_callback=body.get("image_timing_callback"),
     ))
     yield from stream_image_response(image_outputs, prompt, model, input_image_tokens, tool.get("size"), str(tool.get("quality") or "auto"))
 

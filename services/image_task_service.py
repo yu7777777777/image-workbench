@@ -8,9 +8,13 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from services.config import DATA_DIR, config
 from services.content_filter import request_text
+from services.analytics_service import (
+    AnalyticsService, CallStatus, ImageTimings, ModelCall, analytics_service, count_image_outputs,
+)
 from services.log_service import LOG_TYPE_CALL, log_service
 from services.protocol import openai_v1_image_edit, openai_v1_image_generations
 
@@ -204,8 +208,10 @@ class ImageTaskService:
         generation_handler: Callable[[dict[str, Any]], dict[str, Any]] = openai_v1_image_generations.handle,
         edit_handler: Callable[[dict[str, Any]], dict[str, Any]] = openai_v1_image_edit.handle,
         retention_days_getter: Callable[[], int] | None = None,
+        analytics: AnalyticsService | None = None,
     ):
         self.path = path
+        self.analytics = analytics
         self.generation_handler = generation_handler
         self.edit_handler = edit_handler
         self.retention_days_getter = retention_days_getter or (lambda: config.image_retention_days)
@@ -368,6 +374,8 @@ class ImageTaskService:
                 "updated_at": now,
                 "created_ts": time.time(),
             }
+            if self.analytics is not None:
+                task["analytics_id"] = uuid4().hex
             self._tasks[key] = task
             self._save_locked()
             # 任务载荷会进入任务状态存储，图片字节改由 spool 文件承载
@@ -403,6 +411,9 @@ class ImageTaskService:
             self._update_task(key, progress=step)
         # 将进度回调添加到 payload 中（handler 会提取并传递给 ConversationRequest）
         payload_with_progress = {**payload, "progress_callback": progress_callback}
+        image_timings = ImageTimings()
+        if self.analytics is not None:
+            payload_with_progress["image_timing_callback"] = image_timings.observe
         try:
             handler = self.edit_handler if mode == "edit" else self.generation_handler
             result = handler(payload_with_progress)
@@ -423,6 +434,15 @@ class ImageTaskService:
             usage = result.get("usage")
             duration_ms = int((time.time() - started) * 1000)
             self._update_task(key, status=TASK_STATUS_SUCCESS, data=data, usage=usage, error="", duration_ms=duration_ms)
+            image_count = count_image_outputs(data)
+            self._record_analytics(
+                key,
+                status=("partial" if result.get("failed_requests") else "success") if image_count else "failed",
+                started=started,
+                response_ms=duration_ms,
+                image_count=image_count,
+                image_timings=image_timings,
+            )
             self._log_call(
                 identity,
                 mode,
@@ -444,6 +464,7 @@ class ImageTaskService:
                               duration_ms=duration_ms,
                               **({"conversation_id": conversation_id} if conversation_id else {}),
                               **({"account_token": account_token} if account_token else {}))
+            self._record_analytics(key, status="failed", started=started, response_ms=duration_ms)
             self._log_call(
                 identity,
                 mode,
@@ -460,6 +481,42 @@ class ImageTaskService:
             _cleanup_spool_descriptors(payload.get("images"))
             _cleanup_spool_descriptors(payload.get("mask"))
             _cleanup_spool_descriptors(payload.get("markup"))
+
+    def _record_analytics(
+        self,
+        key: str,
+        *,
+        status: CallStatus,
+        started: float,
+        response_ms: int | None = None,
+        image_count: int = 0,
+        image_timings: ImageTimings | None = None,
+    ) -> None:
+        if self.analytics is None:
+            return
+        finished = time.time()
+        with self._lock:
+            task = self._tasks.get(key, {})
+            event_id = _clean(task.get("analytics_id"))
+            member_id = _clean(task.get("owner_id"))
+            model = _clean(task.get("model"))
+            called_at = task.get("created_ts")
+        if not event_id or not member_id:
+            return
+        duration_ms, samples = image_timings.totals() if image_count and image_timings else (None, 0)
+        self.analytics.record_safely(ModelCall(
+            event_id=event_id,
+            member_id=member_id,
+            model=model,
+            kind="image",
+            called_at=float(called_at) if isinstance(called_at, (int, float)) else started,
+            finished_at=finished,
+            status=status,
+            image_count=image_count,
+            response_ms=response_ms,
+            image_duration_ms=duration_ms,
+            image_time_sample_count=samples,
+        ))
 
     def _materialize_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
         """把载荷中的 spool 描述符还原为 (bytes, filename, mime_type) 元组。"""
@@ -575,7 +632,7 @@ class ImageTaskService:
             if isinstance(data, list):
                 task["data"] = data
             # 续轮询依赖这两个字段，重启后仍需可用（仅存在于服务端任务存档，不对外返回）
-            for field in ("conversation_id", "account_token"):
+            for field in ("conversation_id", "account_token", "analytics_id"):
                 value = _clean(item.get(field))
                 if value:
                     task[field] = value
@@ -714,6 +771,10 @@ class ImageTaskService:
                 int(time.time()),
             )["data"]
             self._update_task(key, status=TASK_STATUS_SUCCESS, data=data, error="", duration_ms=int((time.time() - started) * 1000))
+            image_count = count_image_outputs(data)
+            self._record_analytics(
+                key, status="success" if image_count else "failed", started=started, image_count=image_count,
+            )
             self._log_call(
                 identity,
                 mode,
@@ -741,4 +802,4 @@ class ImageTaskService:
                 backend.close()
 
 
-image_task_service = ImageTaskService(DATA_DIR / "image_tasks.json")
+image_task_service = ImageTaskService(DATA_DIR / "image_tasks.json", analytics=analytics_service)

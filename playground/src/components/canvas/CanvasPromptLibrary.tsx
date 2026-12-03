@@ -60,7 +60,7 @@ export function CanvasPromptLibrary({ onUse, onClose, showCreativeLink }: { onUs
         </>}
         {!showFavorites && <button onClick={() => setEditing({ id: `prompt-${Date.now()}`, title: '', prompt: '', tags: [], updatedAt: Date.now() })}>新建提示词</button>}
       </div>
-      {showCreativeLink && <CreativeLibraryLink className="text-xs underline underline-offset-4" onNavigate={onClose} />}
+      {showCreativeLink && <CreativeLibraryLink kind="prompt" className="text-xs underline underline-offset-4" onNavigate={onClose} />}
     </div>
     {showFavorites && favorites.status === 'ready' && favoriteTags.length > 0 && (
       <div className="flex flex-wrap items-center gap-1 px-0.5 pb-1" aria-label="按标签筛选广场收藏">

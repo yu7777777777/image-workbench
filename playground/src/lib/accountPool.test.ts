@@ -195,4 +195,20 @@ describe('account pool integration', () => {
     await expect(request(detail, { headers, method: 'PUT' })).rejects.toThrow('本站登录凭据')
     expect(fetcher).toHaveBeenCalledTimes(2)
   })
+
+  it('allows only the intended knowledge and personal metrics methods on the configured origin', async () => {
+    const fetcher = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
+    const request = poolFetch(fetcher, 'http://pool.example', () => 'session-key')
+    const headers = { Authorization: `Bearer ${POOL_KEY}` }
+    const search = '/api/knowledge/search?q=test'
+    const preview = '/api/knowledge/4d1d1026379b40afa1e750fbd44ac498/preview'
+    const report = '/api/analytics/me/browser-image-calls'
+    for (const url of [search, preview]) await request(url, { headers })
+    await request(report, { method: 'POST', headers })
+    for (const url of ['http://external.example' + search, '/api/knowledge', preview.replace('preview', 'file'), report]) {
+      await expect(request(url, { headers })).rejects.toThrow('本站登录凭据')
+    }
+    expect(fetcher.mock.calls.map(([, options]) => new Headers(options.headers).get('Authorization')))
+      .toEqual(['Bearer session-key', 'Bearer session-key', 'Bearer session-key'])
+  })
 })

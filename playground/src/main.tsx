@@ -11,8 +11,8 @@ import { getStoredAuthKey } from './lib/authKey'
 
 installMobileViewportGuards()
 
-if (!isPoolBuild && 'serviceWorker' in navigator) {
-  if (import.meta.env.PROD) {
+if ('serviceWorker' in navigator) {
+  if (!isPoolBuild && import.meta.env.PROD) {
     window.addEventListener('load', () => {
       navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`).catch((error) => {
         console.error('Service worker registration failed:', error)
@@ -21,7 +21,16 @@ if (!isPoolBuild && 'serviceWorker' in navigator) {
   } else {
     navigator.serviceWorker.getRegistrations().then((registrations) => {
       registrations.forEach((registration) => registration.unregister())
-    })
+    }).catch(() => undefined)
+    if (isPoolBuild && 'caches' in window) {
+      window.caches.keys().then((keys) => {
+        keys
+          .filter((key) => key.startsWith('gpt-image-playground-'))
+          .forEach((key) => {
+            void window.caches.delete(key)
+          })
+      }).catch(() => undefined)
+    }
   }
 }
 

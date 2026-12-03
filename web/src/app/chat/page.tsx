@@ -42,6 +42,7 @@ import { isHttpAuthKey, LEGACY_AUTH_KEY_MESSAGE } from "@/lib/auth-key";
 import { useChatModels } from "@/hooks/use-chat-models";
 import { createChatId } from "@/lib/chat-stream";
 import { splitChatReply } from "@/lib/chat-rich-reply";
+import { saveStandaloneChatSettings } from "@/lib/standalone-chat-settings";
 import {
   CHAT_LEVELS,
   chatFamilies,
@@ -540,11 +541,8 @@ export default function ChatPage() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>对话设置</DialogTitle>
-            <DialogDescription>仅影响当前对话的后续请求。</DialogDescription>
+            <DialogDescription>系统提示词只用于当前对话。</DialogDescription>
           </DialogHeader>
-          <p className="text-xs text-muted-foreground">
-            思考程度可在输入框下方选择；即时 / Pro 是回答模式，中 / 高 / 极高是思考档位。极高与 Pro 需要可用的 Pro 账号，目录可见不保证额度可用。
-          </p>
           <label className="space-y-2 text-sm">
             <span>系统提示词</span>
             <Textarea
@@ -557,9 +555,25 @@ export default function ChatPage() {
               className="min-h-32"
             />
           </label>
-          <p className="text-xs leading-5 text-muted-foreground">
-            本页不会默认启用联网搜索。搜索专用模型由现有后端处理；普通模型不保证能获取实时信息。
-          </p>
+          <div className="flex justify-end border-t border-border pt-4">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={!canSend}
+              onClick={() => {
+                try {
+                  saveStandaloneChatSettings(owner, { model: thread.model, effort: thread.effort });
+                  setSettings(false);
+                  toast.success("已将当前模型和思考程度设为新对话默认");
+                } catch {
+                  toast.error("无法保存默认设置，请检查浏览器存储权限");
+                }
+              }}
+            >
+              将当前选择设为默认
+            </Button>
+          </div>
         </DialogContent>
       </Dialog>
       <Dialog

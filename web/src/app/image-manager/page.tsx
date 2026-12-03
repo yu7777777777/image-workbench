@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CalendarDays, ChevronLeft, ChevronRight, Copy, Download, ImageIcon, LoaderCircle, Maximize2, Plus, RefreshCw, Search, Tag, Trash2, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Copy, Download, ImageIcon, LoaderCircle, Maximize2, Plus, RefreshCw, Search, Tag, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 
 import { DateRangeFilter } from "@/components/date-range-filter";
@@ -490,15 +490,16 @@ function ImageManagerContent() {
               </Button>
             </div>
           </div>
-          <div className="grid gap-0 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          <ul aria-label="图片列表" className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,clamp(8rem,17vw,13rem)),1fr))]">
             {currentRows.map((item) => {
               const imageIndex = filteredItems.findIndex((row) => row.url === item.url);
               return (
-              <div key={item.rel} className="group border-r border-b border-stone-100 p-4 transition hover:bg-stone-50 dark:hover:bg-white/5">
+              <li key={item.rel} className="group min-w-0 border-r border-b border-stone-100 p-2 transition hover:bg-stone-50 sm:p-2.5 dark:hover:bg-white/5">
                 <div className="relative">
                   <button
                     type="button"
                     className="relative block aspect-square w-full cursor-zoom-in overflow-hidden rounded-lg bg-stone-100 text-left"
+                    aria-label={`查看大图 ${item.name}`}
                     onClick={() => {
                       setLightboxIndex(imageIndex);
                       setLightboxOpen(true);
@@ -530,17 +531,20 @@ function ImageManagerContent() {
                     <Trash2 className="size-3.5" />
                   </button>
                 </div>
-                <div className="mt-3 space-y-2 text-xs text-stone-500">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1 font-medium text-stone-700">
-                      <CalendarDays className="size-3.5" />
-                      {item.created_at}
-                    </div>
-                    <div className="flex items-center gap-1">
+                <div className="mt-2 space-y-1 text-xs text-muted-foreground">
+                  <p className="truncate font-medium tabular-nums text-foreground" title={item.created_at}>
+                    {item.created_at}
+                  </p>
+                  <div className="flex flex-wrap items-center justify-between gap-x-2 tabular-nums">
+                    <span>{formatSize(item.size)}</span>
+                    <span>{item.width && item.height ? `${item.width} x ${item.height}` : "-"}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <div className="-ml-1 flex items-center">
                       <Button
                         variant="ghost"
                         size="icon"
-                        className="size-8 rounded-lg text-stone-400 hover:bg-stone-100 hover:text-stone-700"
+                        className="size-7 rounded-md text-muted-foreground"
                         onClick={() => void handleSingleDownload(item)}
                         title="下载图片"
                       >
@@ -549,7 +553,8 @@ function ImageManagerContent() {
                       <Button
                         variant="ghost"
                         size="icon"
-                        className="size-8 rounded-lg text-stone-400 hover:bg-stone-100 hover:text-stone-700"
+                        className="size-7 rounded-md text-muted-foreground"
+                        title="复制图片地址"
                         onClick={() => {
                           void navigator.clipboard.writeText(item.url);
                           toast.success("图片地址已复制");
@@ -557,20 +562,17 @@ function ImageManagerContent() {
                       >
                         <Copy className="size-4" />
                       </Button>
-                      <Checkbox className={IMAGE_MANAGER_CHECKBOX_CLASS} checked={selectedSet.has(imageKey(item))} onCheckedChange={(checked) => togglePaths([imageKey(item)], Boolean(checked))} />
                     </div>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span>{formatSize(item.size)}</span>
-                    <span>{item.width && item.height ? `${item.width} x ${item.height}` : "-"}</span>
+                    <Checkbox aria-label={`选择图片 ${item.name}`} className={IMAGE_MANAGER_CHECKBOX_CLASS} checked={selectedSet.has(imageKey(item))} onCheckedChange={(checked) => togglePaths([imageKey(item)], Boolean(checked))} />
                   </div>
                   <div className="flex flex-wrap items-center gap-1">
                     {(item.tags ?? []).map((tag) => (
-                      <Badge key={tag} variant="secondary" className="gap-0.5 rounded-md py-0 pr-0.5 text-[10px]">
-                        {tag}
+                      <Badge key={tag} variant="secondary" className="max-w-full gap-0.5 rounded-md py-0 pr-0.5 text-[10px]">
+                        <span className="truncate" title={tag}>{tag}</span>
                         <button
                           type="button"
-                          className="inline-flex size-3.5 items-center justify-center rounded-full hover:bg-stone-300"
+                          className="inline-flex size-3.5 shrink-0 items-center justify-center rounded-full hover:bg-stone-300"
+                          aria-label={`移除标签 ${tag}`}
                           onClick={() => handleRemoveTag(item, tag)}
                         >
                           <X className="size-2.5" />
@@ -635,9 +637,9 @@ function ImageManagerContent() {
                     </Popover>
                   </div>
                 </div>
-              </div>
+              </li>
             )})}
-          </div>
+          </ul>
           {pageCount > 1 ? (
             <div className="flex items-center justify-end gap-2 border-t border-stone-100 px-4 py-3 text-sm text-stone-500">
               <span>第 {safePage} / {pageCount} 页，共 {filteredItems.length} 张</span>

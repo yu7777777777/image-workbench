@@ -22,6 +22,7 @@ from services.protocol import (
     openai_v1_response,
     openai_search,
 )
+from utils.helper import is_image_chat_request
 
 
 class ImageGenerationRequest(BaseModel):
@@ -100,8 +101,9 @@ def create_router() -> APIRouter:
         identity = require_identity(authorization)
         payload = body.model_dump(mode="python")
         payload["base_url"] = resolve_image_base_url(request)
-        call = LoggedCall(identity, "/v1/images/generations", body.model, "文生图", request_text=body.prompt)
+        call = LoggedCall(identity, "/v1/images/generations", body.model, "文生图", request_text=body.prompt, analytics_kind="image")
         await filter_or_log(call, body.prompt)
+        payload["image_timing_callback"] = call.image_timings.observe
         return await call.run(openai_v1_image_generations.handle, payload)
 
     @router.post("/v1/images/edits")
@@ -113,7 +115,7 @@ def create_router() -> APIRouter:
         payload, image_sources, mask_sources, markup_sources = await parse_image_edit_request(request)
         prompt = str(payload["prompt"])
         model = str(payload["model"])
-        call = LoggedCall(identity, "/v1/images/edits", model, "图生图", request_text=prompt)
+        call = LoggedCall(identity, "/v1/images/edits", model, "图生图", request_text=prompt, analytics_kind="image")
         await filter_or_log(call, prompt)
         payload["images"] = await read_image_sources(image_sources)
         if mask_sources:
@@ -121,6 +123,7 @@ def create_router() -> APIRouter:
         if markup_sources:
             payload["markup"] = await read_image_sources(markup_sources)
         payload["base_url"] = resolve_image_base_url(request)
+        payload["image_timing_callback"] = call.image_timings.observe
         return await call.run(openai_v1_image_edit.handle, payload)
 
     @router.post("/v1/chat/completions")
@@ -129,6 +132,7 @@ def create_router() -> APIRouter:
         payload = body.model_dump(mode="python")
         model = str(payload.get("model") or "auto")
         request_preview = request_text(payload.get("prompt"), payload.get("messages"))
+        is_image = is_image_chat_request(payload)
         call = LoggedCall(
             identity,
             "/v1/chat/completions",
@@ -136,8 +140,13 @@ def create_router() -> APIRouter:
             "文本生成",
             request_text=request_preview,
             request_shape=request_shape(payload.get("messages")),
+            analytics_kind="image" if is_image else "text",
+            analytics_model=(str(payload.get("model") or "").strip() or "gpt-image-2") if is_image else "",
         )
         await filter_or_log(call, request_preview)
+        if is_image:
+            payload["image_timing_callback"] = call.image_timings.observe
+            payload["image_output_callback"] = call.observe_chat_image_output
         if payload.get("rich_content") is True and payload.get("stream") is True:
             handler = partial(openai_v1_chat_complete.handle, rich_owner_id=str(identity.get("id") or ""))
             return await call.run(handler, payload)
@@ -159,8 +168,10 @@ def create_router() -> APIRouter:
     async def create_response(body: ResponseCreateRequest, authorization: str | None = Header(default=None)):
         identity = require_identity(authorization)
         payload = body.model_dump(mode="python")
+        protect_content = payload.pop("privacy_context", None) == "knowledge_reference"
         model = str(payload.get("model") or "auto")
         request_preview = request_text(payload.get("input"), payload.get("instructions"))
+        is_text = openai_v1_response.is_text_response_request(payload)
         call = LoggedCall(
             identity,
             "/v1/responses",
@@ -168,8 +179,13 @@ def create_router() -> APIRouter:
             "Responses",
             request_text=request_preview,
             request_shape=request_shape(payload.get("input")),
+            analytics_kind="text" if is_text else "image",
+            analytics_model="" if is_text else openai_v1_response.response_image_model(payload),
+            protect_content=protect_content,
         )
         await filter_or_log(call, request_preview)
+        if not is_text:
+            payload["image_timing_callback"] = call.image_timings.observe
         return await call.run(openai_v1_response.handle, payload)
 
     @router.post("/v1/messages")
@@ -183,7 +199,7 @@ def create_router() -> APIRouter:
         payload = body.model_dump(mode="python")
         model = str(payload.get("model") or "auto")
         request_preview = request_text(payload.get("system"), payload.get("messages"), payload.get("tools"))
-        call = LoggedCall(identity, "/v1/messages", model, "Messages", request_text=request_preview)
+        call = LoggedCall(identity, "/v1/messages", model, "Messages", request_text=request_preview, analytics_kind="text")
         await filter_or_log(call, request_preview)
         return await call.run(anthropic_v1_messages.handle, payload, sse="anthropic")
 

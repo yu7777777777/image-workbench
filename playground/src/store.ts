@@ -1,4 +1,4 @@
-import { getWorkbenchTabId, hasAnotherWorkbenchTab, isAnotherWorkbenchTabActive, onWorkbenchDeletion, WORKBENCH_PERSIST_BASE_KEY } from './lib/workbenchOwner'
+import { getWorkbenchOwner, getWorkbenchTabId, hasAnotherWorkbenchTab, isAnotherWorkbenchTabActive, onWorkbenchDeletion, WORKBENCH_PERSIST_BASE_KEY } from './lib/workbenchOwner'
 import { applyQueuedWorkbenchSettings, createWorkbenchStateStorage } from './lib/workbenchSettings'
 import { create } from 'zustand'
 import { createJSONStorage, persist } from 'zustand/middleware'
@@ -69,6 +69,7 @@ import { callImageApi } from './lib/api'
 import { hasMarkupEditPayload } from './lib/markupEditPayload'
 import { callAgentConversationTitleApi, callAgentResponsesApi, callBatchImageSingle, parseBatchImageCallArguments, type AgentApiResultImage } from './lib/agentApi'
 import { buildAgentApiInput, buildAgentContinuationInput } from './lib/agentInputBuilder'
+import { buildKnowledgeReferenceInput, isKnowledgeTextProfile, KNOWLEDGE_PROFILE_ERROR, resolveKnowledgeSelection, type KnowledgeSelection, type KnowledgeSearchItem } from './lib/agentKnowledge'
 import { collectAgentRoundOutputImageSlots, extractAgentReferenceIds, getAgentCurrentReferenceId, getAgentGeneratedImageReferenceId } from './lib/agentImageReferences'
 import { showBrowserNotification } from './lib/browserNotification'
 import { IMAGE_FETCH_CORS_HINT, type ImageAnchorComment, type ImageMarkupStroke } from './lib/imageApiShared'
@@ -2424,9 +2425,11 @@ async function continueRecoveredAgentRound(taskId: string) {
       activeProfile,
       imageProfile,
       {
-        responseOutput: updatedRound.responseOutput ?? [],
-        recoveredTaskIds: recovered.recoveredTaskIds,
-        toolCallsUsed,
+        resume: {
+          responseOutput: updatedRound.responseOutput ?? [],
+          recoveredTaskIds: recovered.recoveredTaskIds,
+          toolCallsUsed,
+        },
       },
     )
   } finally {
@@ -2434,7 +2437,20 @@ async function continueRecoveredAgentRound(taskId: string) {
   }
 }
 
-export async function submitAgentMessage() {
+let knowledgeSubmissionPending = false
+
+export async function submitAgentMessage(selection?: KnowledgeSelection) {
+  if (knowledgeSubmissionPending) return
+  if (!selection) return submitAgentMessageForDraft()
+  knowledgeSubmissionPending = true
+  try {
+    return await submitAgentMessageForDraft(selection)
+  } finally {
+    knowledgeSubmissionPending = false
+  }
+}
+
+async function submitAgentMessageForDraft(selection?: KnowledgeSelection) {
   const state = useStore.getState()
   const { settings, prompt, inputImages, maskDraft, params, showToast } = state
   const normalizedSettings = normalizeSettings(settings)
@@ -2459,6 +2475,37 @@ export async function submitAgentMessage() {
   if (conversation.rounds.some((round) => round.status === 'running')) {
     showToast('请等待生成完成，或先停止生成', 'info')
     return
+  }
+
+  const knowledgeProtected = Boolean(selection || conversation.knowledgeProtected)
+  if (knowledgeProtected && !isKnowledgeTextProfile(activeProfile)) {
+    showToast(KNOWLEDGE_PROFILE_ERROR, 'error')
+    return
+  }
+  if (knowledgeProtected && (inputImages.length > 0 || maskDraft)) {
+    showToast('引用知识库的对话仅支持文本，请先移除参考图或遮罩。', 'info')
+    return
+  }
+  let knowledgeSource: KnowledgeSearchItem | undefined
+  if (selection) {
+    if (selection.conversationId !== conversation.id || selection.owner !== getWorkbenchOwner()) {
+      showToast('当前引用已失效，请重新选择。', 'error')
+      return
+    }
+    try {
+      knowledgeSource = await resolveKnowledgeSelection(selection)
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '知识库引用验证失败。', 'error')
+      return
+    }
+    const latest = useStore.getState()
+    if (selection.owner !== getWorkbenchOwner() || latest.activeAgentConversationId !== conversation.id
+      || latest.appMode !== 'agent' || latest.prompt !== prompt || latest.inputImages !== inputImages
+      || latest.maskDraft !== maskDraft || latest.settings !== settings || latest.agentEditingRoundId !== state.agentEditingRoundId
+      || latest.agentConversations.find((item) => item.id === conversation.id) !== conversation) {
+      showToast('对话或配置已变更，请重新发送。', 'info')
+      return
+    }
   }
 
   let orderedInputImages = inputImages
@@ -2524,7 +2571,8 @@ export async function submitAgentMessage() {
     ...(editingRoundHasErrorAssistantMessage && editingRoundAssistantMessage ? { assistantMessageId: editingRoundAssistantMessage.id } : {}),
     userMessageId,
     prompt: trimmedPrompt,
-    ...(conversation.skill ? { skill: conversation.skill } : {}),
+    ...(conversation.skill && !knowledgeProtected ? { skill: conversation.skill } : {}),
+    ...(knowledgeSource ? { knowledgeReferenced: true } : {}),
     inputImageIds,
     maskTargetImageId,
     maskImageId,
@@ -2564,6 +2612,7 @@ export async function submitAgentMessage() {
 
     return {
       ...current,
+      ...(knowledgeProtected ? { knowledgeProtected: true } : {}),
       title: nextTitle,
       activeRoundId: roundId,
       updatedAt: now,
@@ -2579,11 +2628,14 @@ export async function submitAgentMessage() {
   state.clearMaskDraft()
   state.setAgentEditingRoundId(null)
 
-  if (fallbackTitle) {
+  if (fallbackTitle && !knowledgeProtected) {
     void generateAgentConversationTitle(conversation.id, trimmedPrompt, inputImageIds, requestSettings, activeProfile, fallbackTitle)
   }
 
-  void executeAgentRound(conversation.id, roundId, normalizedParams, requestSettings, activeProfile, imageProfile)
+  void executeAgentRound(conversation.id, roundId, normalizedParams, requestSettings, activeProfile, imageProfile, {
+    knowledge: knowledgeSource && selection ? { source: knowledgeSource, owner: selection.owner } : undefined,
+  })
+  return true
 }
 
 export async function regenerateAgentAssistantMessage(conversationId: string, roundId: string) {
@@ -2616,6 +2668,14 @@ export async function regenerateAgentAssistantMessage(conversationId: string, ro
     return
   }
 
+  if (sourceRound.knowledgeReferenced) {
+    showToast('请重新编辑这条消息并选择知识库片段后发送。', 'info')
+    return
+  }
+  if (conversation.knowledgeProtected && !isKnowledgeTextProfile(activeProfile)) {
+    showToast(KNOWLEDGE_PROFILE_ERROR, 'error')
+    return
+  }
   const inputImageIds = uniqueIds(sourceRound.inputImageIds)
   const requestSettings = createSettingsForApiProfile(normalizedSettings, activeProfile)
   const imageRequestSettings = createSettingsForApiProfile(normalizedSettings, imageProfile)
@@ -2705,8 +2765,12 @@ async function executeAgentRound(
   requestSettings: AppSettings,
   activeProfile: ApiProfile,
   imageProfile: ApiProfile,
-  resume?: { responseOutput: ResponsesOutputItem[]; recoveredTaskIds: string[]; toolCallsUsed: number },
+  options: {
+    resume?: { responseOutput: ResponsesOutputItem[]; recoveredTaskIds: string[]; toolCallsUsed: number }
+    knowledge?: { source: KnowledgeSearchItem; owner: string }
+  } = {},
 ) {
+  const { resume, knowledge } = options
   const startedAt = Date.now()
   const controller = new AbortController()
   const controllerKey = getAgentRoundControllerKey(conversationId, roundId)
@@ -2719,8 +2783,14 @@ async function executeAgentRound(
     const userMessage = round ? conversation.messages.find((message) => message.id === round.userMessageId) : null
     if (!round || !userMessage) return
     const poolAgentText = isPoolBuild && activeProfile.id === POOL_AGENT_PROFILE_ID
-    const maskDataUrl = round.maskImageId ? await ensureImageCached(round.maskImageId) : undefined
-    if (round.maskImageId && !maskDataUrl) throw new Error('遮罩图片已不存在')
+    const textOnly = conversation.knowledgeProtected === true
+    if (textOnly && (!poolAgentText || !isKnowledgeTextProfile(activeProfile))) throw new Error(KNOWLEDGE_PROFILE_ERROR)
+    if (round.knowledgeReferenced && (!knowledge || knowledge.owner !== getWorkbenchOwner())) {
+      throw new Error('当前引用已失效，请重新选择。')
+    }
+    if (textOnly && resume) throw new Error('知识库文本对话不继续执行图片工具。')
+    const maskDataUrl = !textOnly && round.maskImageId ? await ensureImageCached(round.maskImageId) : undefined
+    if (!textOnly && round.maskImageId && !maskDataUrl) throw new Error('遮罩图片已不存在')
 
     const apiInput = await buildAgentApiInput({
       conversation,
@@ -2733,7 +2803,12 @@ async function executeAgentRound(
       // that image so the model can see what should be edited.
       maxHistoryImageRounds: poolAgentText ? 0 : latestState.settings.agentHistoryImageRounds,
       includeReferencedImages: true,
+      textOnly,
     })
+    if (knowledge) {
+      if (knowledge.owner !== getWorkbenchOwner()) throw new Error('当前引用已失效，请重新选择。')
+      apiInput.splice(Math.max(0, apiInput.length - 1), 0, buildKnowledgeReferenceInput(knowledge.source))
+    }
     if (controller.signal.aborted) throw createAgentAbortError()
     const existingAssistantMessage = round.assistantMessageId
       ? conversation.messages.find((message) => message.id === round.assistantMessageId) ?? null
@@ -3277,6 +3352,7 @@ async function executeAgentRound(
         imageProfile,
         params: imageParams,
         input: apiInputForTurn,
+        textOnly,
         maskDataUrl,
         signal: controller.signal,
         onTextDelta: shouldStreamAssistantMessage
@@ -3291,7 +3367,7 @@ async function executeAgentRound(
               appendAgentAssistantMessageContent(conversationId, assistantMessageId, delta)
             }
           : undefined,
-        onOutputItems: shouldStreamAssistantMessage
+        onOutputItems: shouldStreamAssistantMessage && !textOnly
           ? (outputItems) => {
               if (controller.signal.aborted) return
               currentResponseOutputItems = canonicalizeBatchFunctionCallArguments(outputItems)
@@ -3301,13 +3377,13 @@ async function executeAgentRound(
               }))
             }
           : undefined,
-        onImageToolStarted: shouldStreamAssistantMessage
+        onImageToolStarted: shouldStreamAssistantMessage && !textOnly
           ? async ({ toolCallId }) => {
               if (controller.signal.aborted) return
               await ensureStreamingAgentTask(toolCallId)
             }
           : undefined,
-        onImagePartialImage: shouldStreamAssistantMessage
+        onImagePartialImage: shouldStreamAssistantMessage && !textOnly
           ? async ({ toolCallId, image, partialImageIndex }) => {
               if (controller.signal.aborted) return
               const taskId = await ensureStreamingAgentTask(toolCallId)
@@ -3318,13 +3394,13 @@ async function executeAgentRound(
               }
             }
           : undefined,
-        onImageToolCompleted: shouldStreamAssistantMessage
+        onImageToolCompleted: shouldStreamAssistantMessage && !textOnly
           ? async (image) => {
               if (controller.signal.aborted) return
               await completeAgentImageTask(image)
             }
           : undefined,
-        onImageToolFailed: shouldStreamAssistantMessage
+        onImageToolFailed: shouldStreamAssistantMessage && !textOnly
           ? async ({ toolCallId, error }) => {
               if (controller.signal.aborted) return
               await ensureStreamingAgentTask(toolCallId)
@@ -3335,6 +3411,12 @@ async function executeAgentRound(
       })
       agentTextBuffer.flush(conversationId, assistantMessageId)
       if (controller.signal.aborted) throw createAgentAbortError()
+
+      if (textOnly) {
+        const text = accumulatedText.slice(textBeforeResponse.length).trim() || result.text.trim()
+        if (text) textSegments.push(text)
+        break
+      }
 
       lastResponseId = result.responseId ?? lastResponseId
       currentResponseOutputItems = canonicalizeBatchFunctionCallArguments(

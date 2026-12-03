@@ -17,12 +17,19 @@ from fastapi import HTTPException
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from services.analytics_service import CallKind, CallStatus, ImageTimings, ModelCall, analytics_service, count_image_outputs
 from services.config import DATA_DIR
 from services.protocol.error_response import anthropic_error_response, openai_error_response, public_upstream_error_message
 from utils.helper import anthropic_sse_stream, sse_json_stream
 
 LOG_TYPE_CALL = "call"
 LOG_TYPE_ACCOUNT = "account"
+AUTO_REMOVED_INVALID = "自动移除异常账号"
+AUTO_REMOVED_LIMITED = "自动移除限流账号"
+_AUTO_REMOVAL_REASONS = {AUTO_REMOVED_INVALID: "invalid", AUTO_REMOVED_LIMITED: "limited"}
+_AUTO_REMOVAL_MARKERS = tuple(
+    label for summary in _AUTO_REMOVAL_REASONS for label in (summary, json.dumps(summary)[1:-1])
+)
 INTERNAL_RESPONSE_KEYS = {"_account_email", "_conversation_id"}
 
 # 日志展示时间统一按北京时间输出，不依赖容器/系统时区（容器默认 UTC）。
@@ -175,6 +182,38 @@ class LogService:
             if len(items) >= limit:
                 break
         return items
+
+    def count_account_auto_removals(self, now: datetime, periods: tuple[int, ...]) -> dict[str, Any]:
+        totals = dict.fromkeys(_AUTO_REMOVAL_REASONS.values(), 0)
+        counts = {days: totals.copy() for days in periods}
+        cutoffs = {days: now - timedelta(days=days) for days in periods}
+        try:
+            source = self.path.open("r", encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            return {"total": totals, "periods": counts}
+        with source:
+            for raw_line in source:
+                if not any(marker in raw_line for marker in _AUTO_REMOVAL_MARKERS):
+                    continue
+                try:
+                    entry = json.loads(raw_line)
+                except (ValueError, RecursionError):
+                    continue
+                if not isinstance(entry, dict) or entry.get("type") != LOG_TYPE_ACCOUNT:
+                    continue
+                reason = _AUTO_REMOVAL_REASONS.get(str(entry.get("summary") or ""))
+                logged_at = self._parse_time(entry.get("time"))
+                if reason is None or logged_at is None:
+                    continue
+                if not entry.get(_LOCAL_TIME_FIELD):
+                    logged_at = logged_at.replace(tzinfo=timezone.utc)
+                if logged_at > now:
+                    continue
+                totals[reason] += 1
+                for days, cutoff in cutoffs.items():
+                    if logged_at >= cutoff:
+                        counts[days][reason] += 1
+        return {"total": totals, "periods": counts}
 
     def delete(self, ids: list[str]) -> dict[str, int]:
         target_ids = {str(item or "").strip() for item in ids if str(item or "").strip()}
@@ -330,6 +369,35 @@ def _next_item(items):
         return False, None
 
 
+def _is_response_image(item: object) -> bool:
+    return (
+        isinstance(item, dict)
+        and item.get("type") == "image_generation_call"
+        and item.get("status") == "completed"
+        and isinstance(item.get("result"), str)
+        and bool(item["result"])
+    )
+
+
+def _response_image_count(output: object) -> int:
+    return sum(_is_response_image(item) for item in output) if isinstance(output, list) else 0
+
+
+def _has_text_delta(item: dict[str, Any]) -> bool:
+    if item.get("type") == "response.output_text.delta":
+        return bool(item.get("delta"))
+    if item.get("type") == "content_block_delta":
+        delta = item.get("delta")
+        return isinstance(delta, dict) and bool(delta.get("text"))
+    choices = item.get("choices")
+    return isinstance(choices, list) and any(
+        isinstance(choice, dict)
+        and isinstance(delta := choice.get("delta"), dict)
+        and bool(delta.get("content"))
+        for choice in choices
+    )
+
+
 @dataclass
 class LoggedCall:
     identity: dict[str, object]
@@ -339,20 +407,73 @@ class LoggedCall:
     started: float = field(default_factory=time.time)
     request_text: str = ""
     request_shape: dict[str, int] | None = None
+    analytics_kind: CallKind | None = None
+    analytics_model: str = ""
+    protect_content: bool = False
+    _analytics_id: str = field(default_factory=lambda: uuid4().hex, init=False)
+    _monotonic_start: float = field(default_factory=time.monotonic, init=False)
+    image_timings: ImageTimings = field(default_factory=ImageTimings, init=False, repr=False)
+
+    _chat_image_count: int = field(default=0, init=False)
+    _chat_image_failed_slots: int = field(default=0, init=False)
+    _chat_first_image_ms: int | None = field(default=None, init=False)
+
+    def observe_chat_image_output(self, data: object, failed: bool) -> None:
+        if failed:
+            self._chat_image_failed_slots += 1
+            return
+        count = count_image_outputs(data)
+        self._chat_image_count += count
+        if count and self._chat_first_image_ms is None:
+            self._chat_first_image_ms = int((time.monotonic() - self._monotonic_start) * 1000)
+
+    def _record_analytics(
+        self,
+        status: CallStatus,
+        image_count: int | None = None,
+        first_response_ms: int | None = None,
+    ) -> None:
+        member_id = str(self.identity.get("id") or "").strip()
+        if not self.analytics_kind or not member_id:
+            return
+        image_duration_ms, samples = self.image_timings.totals() if image_count else (None, 0)
+        if image_count is not None and samples > image_count:
+            image_duration_ms, samples = None, 0
+        analytics_service.record_safely(ModelCall(
+            event_id=self._analytics_id,
+            member_id=member_id,
+            model=self.analytics_model or self.model,
+            kind=self.analytics_kind,
+            called_at=self.started,
+            finished_at=time.time(),
+            status=status,
+            image_count=(image_count or 0) if self.analytics_kind == "image" else None,
+            response_ms=None if status == "cancelled" else int((time.monotonic() - self._monotonic_start) * 1000),
+            first_response_ms=first_response_ms,
+            image_duration_ms=image_duration_ms,
+            image_time_sample_count=samples,
+        ))
 
     async def run(self, handler, *args, sse: str = "openai"):
         from services.protocol.conversation import ImageGenerationError
 
         try:
             result = await run_in_threadpool(handler, *args)
-        except ImageGenerationError as exc:
-            self.log("调用失败", status="failed", error=str(exc), account_email=getattr(exc, "account_email", ""),
-                     conversation_id=getattr(exc, "conversation_id", ""))
-            return _image_error_response(exc)
-        except HTTPException as exc:
-            self.log("调用失败", status="failed", error=str(exc.detail))
-            raise
+            if not isinstance(result, dict):
+                has_first, first = await run_in_threadpool(_next_item, result)
         except Exception as exc:
+            await run_in_threadpool(
+                self._record_analytics,
+                "partial" if self._chat_image_count else "failed",
+                self._chat_image_count,
+            )
+            if isinstance(exc, ImageGenerationError):
+                self.log("调用失败", status="failed", error=str(exc), account_email=getattr(exc, "account_email", ""),
+                         conversation_id=getattr(exc, "conversation_id", ""))
+                return _image_error_response(exc)
+            if isinstance(exc, HTTPException):
+                self.log("调用失败", status="failed", error=str(exc.detail))
+                raise
             self.log("调用失败", status="failed", error=str(exc), account_email=getattr(exc, "account_email", ""))
             if self.endpoint.startswith("/v1/images"):
                 return _image_error_response(exc)
@@ -360,27 +481,27 @@ class LoggedCall:
 
         if isinstance(result, dict):
             failed_slots = len(result.get("failed_requests") or []) if self.endpoint.startswith("/v1/images/") else 0
-            self.log("调用完成", result, status="partial" if failed_slots else "success", failed_slots=failed_slots)
+            status = "partial" if failed_slots else "success"
+            if self.analytics_kind == "image":
+                image_status = status
+                if self.endpoint == "/v1/responses":
+                    image_count = _response_image_count(result.get("output"))
+                elif self.endpoint == "/v1/chat/completions":
+                    image_count = self._chat_image_count
+                    image_status = "partial" if self._chat_image_failed_slots else "success"
+                else:
+                    image_count = count_image_outputs(result.get("data"))
+                await run_in_threadpool(self._record_analytics, image_status if image_count else "failed", image_count)
+            else:
+                await run_in_threadpool(self._record_analytics, status)
+            self.log("调用完成", result, status=status, failed_slots=failed_slots)
             response = dict(result)
             response.pop("_account_email", None)
             return response
 
         sender = anthropic_sse_stream if sse == "anthropic" else sse_json_stream
-        try:
-            has_first, first = await run_in_threadpool(_next_item, result)
-        except ImageGenerationError as exc:
-            self.log("调用失败", status="failed", error=str(exc), account_email=getattr(exc, "account_email", ""),
-                     conversation_id=getattr(exc, "conversation_id", ""))
-            return _image_error_response(exc)
-        except HTTPException as exc:
-            self.log("调用失败", status="failed", error=str(exc.detail))
-            raise
-        except Exception as exc:
-            self.log("调用失败", status="failed", error=str(exc), account_email=getattr(exc, "account_email", ""))
-            if self.endpoint.startswith("/v1/images"):
-                return _image_error_response(exc)
-            return _protocol_error_response(exc, 502, sse)
         if not has_first:
+            await run_in_threadpool(self._record_analytics, "failed")
             self.log("流式调用结束")
             return StreamingResponse(sender(()), media_type="text/event-stream")
         return StreamingResponse(sender(self.stream(itertools.chain([first], result))), media_type="text/event-stream")
@@ -390,11 +511,27 @@ class LoggedCall:
         account_emails: list[str] = []
         conversation_ids: list[str] = []
         failed = False
+        completed = False
         failed_slots = 0
+        image_count = 0
+        first_response_ms = None
         try:
             for item in items:
-                if isinstance(item, dict) and item.get("object") == "image.generation.failed":
-                    failed_slots += 1
+                if isinstance(item, dict):
+                    if item.get("object") == "image.generation.failed":
+                        failed_slots += 1
+                    if self.analytics_kind == "image":
+                        emitted_images = 0
+                        if item.get("object") == "image.generation.result":
+                            emitted_images = count_image_outputs(item.get("data"))
+                        elif item.get("type") == "response.output_item.done":
+                            emitted_images = int(_is_response_image(item.get("item")))
+                        image_count += emitted_images
+                        has_content = emitted_images > 0
+                    else:
+                        has_content = self.analytics_kind == "text" and _has_text_delta(item)
+                    if has_content and first_response_ms is None:
+                        first_response_ms = int((time.monotonic() - self._monotonic_start) * 1000)
                 log_item = item
                 if self.endpoint == "/v1/chat/completions" and isinstance(item, dict) and "workbench" in item:
                     log_item = {key: value for key, value in item.items() if key != "workbench"}
@@ -402,6 +539,7 @@ class LoggedCall:
                 account_emails.extend(_collect_account_emails(log_item))
                 conversation_ids.extend(_collect_conversation_ids(log_item))
                 yield _strip_internal_response_fields(item)
+            completed = True
         except Exception as exc:
             failed = True
             self.log(
@@ -418,6 +556,18 @@ class LoggedCall:
                 raise ImageGenerationError(public_image_error_message(str(exc))) from exc
             raise
         finally:
+            if self.analytics_kind == "image" and self.endpoint == "/v1/chat/completions":
+                image_count = self._chat_image_count
+                first_response_ms = self._chat_first_image_ms
+            if failed:
+                analytics_status = "partial" if image_count else "failed"
+            elif not completed:
+                analytics_status = "cancelled"
+            elif self.analytics_kind == "image" and not image_count:
+                analytics_status = "failed"
+            else:
+                analytics_status = "partial" if failed_slots or self._chat_image_failed_slots else "success"
+            self._record_analytics(analytics_status, image_count, first_response_ms)
             if not failed:
                 self.log("流式调用结束", urls=urls, account_email=account_emails[0] if account_emails else "",
                          conversation_id=conversation_ids[0] if conversation_ids else "",
@@ -439,6 +589,10 @@ class LoggedCall:
         }
         if failed_slots:
             detail["failed_slots"] = failed_slots
+        if self.protect_content:
+            detail["content_protected"] = True
+            log_service.add(LOG_TYPE_CALL, f"{self.summary}{suffix}", detail)
+            return
         request_excerpt = _request_excerpt(self.request_text)
         if request_excerpt:
             detail["request_text"] = request_excerpt

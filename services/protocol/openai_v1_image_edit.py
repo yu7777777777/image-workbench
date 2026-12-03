@@ -106,6 +106,7 @@ def build_request(body: dict[str, Any]) -> ConversationRequest:
         images=encoded_images,
         message_as_error=True,
         progress_callback=body.get("progress_callback"),
+        image_timing_callback=body.get("image_timing_callback"),
         comments=comments,
         markup=markup,
     )

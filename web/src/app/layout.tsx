@@ -20,8 +20,8 @@ export const viewport: Viewport = {
   maximumScale: 1,
   userScalable: false,
   themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#f5f5f6" },
-    { media: "(prefers-color-scheme: dark)", color: "#22262c" },
+    { media: "(prefers-color-scheme: light)", color: "#fafafa" },
+    { media: "(prefers-color-scheme: dark)", color: "#171717" },
   ],
 };
 
@@ -34,23 +34,17 @@ export default function RootLayout({
     <html lang="zh-CN" suppressHydrationWarning>
       <head>
         <ThemeScript />
+        <link rel="stylesheet" href="/fonts/ui-fonts-v1.css" />
       </head>
-      <body
-        className="antialiased"
-        style={{
-          fontFamily:
-            '"SF Pro Display","SF Pro Text","PingFang SC","Microsoft YaHei","Helvetica Neue",sans-serif',
-        }}
-      >
+      <body className="font-sans antialiased">
         <Toaster position="top-center" richColors offset={48} />
-        <main className="app-shell min-h-screen overflow-x-clip text-foreground transition-colors duration-300">
-          <div className="app-shell-inner flex min-h-screen w-full flex-col pt-[env(safe-area-inset-top)] sm:pt-0">
-            <TopNav />
+        <main className="app-shell min-h-screen overflow-x-clip text-foreground transition-colors duration-200">
+          <TopNav>
             <PersistentImageWorkspace />
-            <div className="app-content mx-auto w-full max-w-[1680px] px-4 pb-4 sm:px-6 lg:px-8">
+            <div className="app-content mx-auto w-full max-w-[1680px] px-4 pb-8 pt-4 sm:px-6 lg:px-8">
               {children}
             </div>
-          </div>
+          </TopNav>
         </main>
       </body>
     </html>

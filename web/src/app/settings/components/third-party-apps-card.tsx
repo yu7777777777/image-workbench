@@ -18,9 +18,9 @@ export function ThirdPartyAppsCard() {
 
   if (isLoadingConfig || !config?.third_party_apps) {
     return (
-      <Card className="rounded-2xl border-white/80 bg-white/90 shadow-sm">
+      <Card className="w-full">
         <CardContent className="flex items-center justify-center p-10">
-          <LoaderCircle className="size-5 animate-spin text-stone-400" />
+          <LoaderCircle className="size-5 animate-spin text-muted-foreground" />
         </CardContent>
       </Card>
     );
@@ -29,49 +29,36 @@ export function ThirdPartyAppsCard() {
   const canvas = config.third_party_apps.infinite_canvas;
 
   return (
-    <Card className="rounded-2xl border-white/80 bg-white/90 shadow-sm">
-      <CardContent className="space-y-5 p-6">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <div>
-            <div className="flex items-center gap-2 text-base font-semibold text-stone-900">
-              <ExternalLink className="size-5 text-stone-500" />
-              无限画布入口
-            </div>
-            <p className="mt-1 text-xs leading-6 text-stone-500">开启后会在顶部导航显示入口，跳转时自动附带本项目地址和当前密钥。</p>
-          </div>
-          <span className={`rounded-full px-3 py-1 text-xs ${canvas.enabled ? "bg-emerald-50 text-emerald-700" : "bg-stone-100 text-stone-500"}`}>
+    <Card className="w-full">
+      <CardContent className="space-y-4 p-5">
+        <div className="flex items-center justify-between gap-3">
+          <div className="text-sm font-medium text-foreground">外部无限画布入口</div>
+          <span className={`rounded-md px-2.5 py-0.5 text-xs ${canvas.enabled ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/30 dark:text-emerald-300" : "bg-muted text-muted-foreground"}`}>
             {canvas.enabled ? "已启用" : "未启用"}
           </span>
         </div>
 
-        <div className="space-y-4 rounded-xl border border-stone-200 bg-white px-4 py-3">
-          <label className="flex items-center gap-3 text-sm text-stone-700">
+        <div className="space-y-4 rounded-xl border border-border bg-muted/20 p-4">
+          <label className="flex items-center gap-2.5 text-sm">
             <Checkbox
               checked={Boolean(canvas.enabled)}
               onCheckedChange={(checked) => setInfiniteCanvasField("enabled", Boolean(checked))}
             />
-            启用无限画布
+            在导航中显示外部无限画布入口（跳转自动附带密钥）
           </label>
-          <div className="space-y-2">
-            <label className="text-sm text-stone-700">无限画布地址</label>
+          <div className="space-y-1.5">
+            <label className="text-xs text-muted-foreground">无限画布地址</label>
             <Input
               value={canvas.url}
               onChange={(event) => setInfiniteCanvasField("url", event.target.value)}
               placeholder="https://canvas.best"
-              className="h-10 rounded-xl border-stone-200 bg-white"
             />
-            <p className="text-xs leading-5 text-stone-500">
-              顶部入口跳转时会追加 apiKey 和 baseUrl 参数；关闭后顶部导航不显示无限画布。
-            </p>
-            <p className="text-xs leading-5 text-amber-700">
-              该入口仅供个人测试使用；长期使用建议自行本机部署无限画布。
-            </p>
           </div>
         </div>
 
         <div className="flex justify-end">
-          <Button className="h-10 rounded-xl bg-stone-950 px-5 text-white hover:bg-stone-800" onClick={() => void saveConfig()} disabled={isSavingConfig}>
-            {isSavingConfig ? <LoaderCircle className="size-4 animate-spin" /> : <Save className="size-4" />}
+          <Button size="sm" onClick={() => void saveConfig()} disabled={isSavingConfig}>
+            {isSavingConfig ? <LoaderCircle className="size-3.5 animate-spin" /> : <Save className="size-3.5" />}
             保存
           </Button>
         </div>

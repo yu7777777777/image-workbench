@@ -313,79 +313,55 @@ export function UserKeysCard({ session }: UserKeysCardProps) {
 
   return (
     <>
-      <div className="space-y-5">
+      <div className="w-full space-y-5">
         {/* 注册开关控制卡 */}
-        <Card className="rounded-2xl border-border bg-card shadow-sm">
-          <CardContent className="flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-start gap-3">
-              <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
-                <UserPlus className="size-5" />
-              </div>
-              <div className="space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="text-base font-semibold tracking-tight text-foreground">开放用户注册</h2>
-                  <Badge variant={registrationEnabled ? "success" : "secondary"} className="rounded-md">
-                    {registrationEnabled ? "已开放" : "已关闭"}
-                  </Badge>
-                </div>
-                <p className="text-xs leading-5 text-muted-foreground">
-                  {registrationEnabled
-                    ? "访客可在登录页提交注册申请，管理员审核通过后即可登录。"
-                    : "访客暂时无法提交新申请，已有申请仍可审核。"}
-                </p>
-              </div>
+        <Card>
+          <CardContent className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h2 className="text-sm font-medium text-foreground">自助注册（需管理员审核）</h2>
+              <Badge variant={registrationEnabled ? "success" : "secondary"} className="rounded-md">
+                {registrationEnabled ? "已开放" : "已关闭"}
+              </Badge>
             </div>
 
             {session.isSuperAdmin ? (
               <Button
                 type="button"
+                size="sm"
                 variant={registrationEnabled ? "outline" : "default"}
-                className="h-9 shrink-0 rounded-xl px-4"
                 onClick={() => void handleToggleRegistration()}
                 disabled={isTogglingReg || isLoading}
               >
-                {isTogglingReg ? <LoaderCircle className="size-4 animate-spin" /> : null}
+                {isTogglingReg ? <LoaderCircle className="size-3.5 animate-spin" /> : null}
                 {registrationEnabled ? "关闭注册" : "开放注册"}
               </Button>
             ) : (
-              <span className="text-xs text-muted-foreground">仅超级管理员可修改</span>
+              <span className="text-xs text-muted-foreground">仅超管可改</span>
             )}
           </CardContent>
         </Card>
 
         {/* 账号管理主列表 */}
-        <Card className="rounded-2xl border-border bg-card shadow-sm">
-          <CardContent className="space-y-5 p-6">
-            <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-              <div className="flex items-center gap-3">
-                <div className="flex size-10 items-center justify-center rounded-xl bg-muted">
-                  <Users className="size-5 text-muted-foreground" />
-                </div>
-                <div>
-                  <h2 className="text-lg font-semibold tracking-tight text-foreground">系统账号列表</h2>
-                  <p className="text-sm text-muted-foreground">
-                    {session.isSuperAdmin
-                      ? "管理全站账号、重置密码，并可将指定账号设为管理员。"
-                      : "创建与管理普通用户账号、启用/禁用账号或重置密码。"}
-                  </p>
-                </div>
-              </div>
+        <Card>
+          <CardContent className="space-y-4 p-5">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <h2 className="text-sm font-medium text-foreground">系统账号</h2>
               <div className="flex flex-wrap items-center gap-2">
                 <Button
                   type="button"
+                  size="sm"
                   variant="outline"
-                  className="h-9 rounded-xl"
                   onClick={() => void load()}
                   disabled={isLoading || pendingIds.size > 0}
                 >
-                  <RefreshCw className="size-4" />
-                  刷新列表
+                  <RefreshCw className="size-3.5" />
+                  刷新
                 </Button>
                 <Button
-                  className="h-9 rounded-xl bg-primary px-4 text-primary-foreground hover:bg-primary/90"
+                  size="sm"
                   onClick={() => setIsCreateOpen(true)}
                 >
-                  <Plus className="size-4" />
+                  <Plus className="size-3.5" />
                   创建账号
                 </Button>
               </div>

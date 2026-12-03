@@ -5,6 +5,22 @@ from services.log_service import LogService, _protocol_error_response
 from utils.helper import sse_json_stream
 
 
+def test_protected_knowledge_call_logs_metrics_without_content(monkeypatch):
+    import services.log_service as module
+
+    captured = []
+    monkeypatch.setattr(module.log_service, "add", lambda *args: captured.append(args))
+    call = module.LoggedCall(
+        {"id": "owner", "role": "user"}, "/v1/responses", "auto", "Responses",
+        request_text="private material", request_shape={"messages": 1}, protect_content=True,
+    )
+    call.log("调用失败", result={"url": "https://example.test/private"}, error="private excerpt", status="failed")
+    detail = captured[0][2]
+    assert detail["content_protected"] and detail["status"] == "failed"
+    assert detail["key_id"] == "owner" and detail["duration_ms"] >= 0
+    assert detail.keys().isdisjoint({"request_text", "request_shape", "error", "urls", "account_email", "conversation_id"})
+
+
 def test_cleanup_before_removes_only_old_account_logs(tmp_path):
     service = LogService(tmp_path / "logs.jsonl")
     service.add("account", "old")

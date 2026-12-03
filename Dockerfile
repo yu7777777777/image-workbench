@@ -13,17 +13,18 @@ WORKDIR /app/playground
 COPY playground/package.json playground/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY playground ./
+COPY web/public/fonts /app/web/public/fonts
 RUN rm -f .env.local .env.test dev-proxy.config.json gpt-image-config.local.json
 RUN VITE_ACCOUNT_POOL=true VITE_DEFAULT_API_URL= VITE_API_PROXY_AVAILABLE=true npm run build
 
 FROM chatgpt2api:refresh-20260920
 COPY VERSION CHANGELOG.md RELEASE-NOTES.md main.py /app/
-COPY api/__init__.py api/accounts.py api/ai.py api/app.py api/creative.py api/errors.py api/image_inputs.py api/image_tasks.py api/shared_image_proxy.py api/support.py api/system.py /app/api/
+COPY api/__init__.py api/accounts.py api/ai.py api/analytics.py api/app.py api/creative.py api/errors.py api/image_inputs.py api/image_tasks.py api/knowledge.py api/shared_image_proxy.py api/support.py api/system.py /app/api/
 COPY services/__init__.py services/account_service.py services/account_refresh_scheduler.py services/auth_service.py services/backup_service.py services/config.py services/content_filter.py services/cpa_service.py /app/services/
 COPY services/model_service.py services/openai_backend_api.py services/proxy_service.py /app/services/
 COPY services/sentinel_solver_service.py services/sub2api_service.py /app/services/
 COPY services/oauth_login_service.py services/openai_oauth.py /app/services/
-COPY services/upload_limits.py /app/services/
+COPY services/upload_limits.py services/analytics_service.py services/direct_usage_service.py services/knowledge_service.py /app/services/
 COPY services/log_service.py services/image_task_service.py services/image_tags_service.py /app/services/
 COPY services/editable_file_task_service.py services/image_storage_service.py services/image_service.py /app/services/
 COPY services/chat_attachments.py /app/services/

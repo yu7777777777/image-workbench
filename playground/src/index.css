@@ -1,31 +1,33 @@
+@import "../../web/public/fonts/ui-fonts-v1.css";
+
 /* 主题由 html.dark 统一控制，避免系统偏好覆盖手动切换。 */
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 :root {
-  --background: 0 0% 96%;
+  --background: 0 0% 100%;
   --foreground: 0 0% 15%;
-  --muted: 240 5% 96%;
-  --muted-foreground: 0 0% 36%;
-  --border: 0 0% 87%;
-  --input: 240 6% 90%;
-  --primary: 221 83% 53%;
-  --primary-foreground: 0 0% 100%;
-  --sidebar: 240 5% 96%;
-  --sidebar-foreground: 240 10% 10%;
-  --canvas-bg: 220 14% 96%;
+  --muted: 0 0% 96%;
+  --muted-foreground: 0 0% 45%;
+  --border: 0 0% 92%;
+  --input: 0 0% 90%;
+  --primary: 0 0% 15%;
+  --primary-foreground: 0 0% 98%;
+  --sidebar: 0 0% 98%;
+  --sidebar-foreground: 0 0% 15%;
+  --canvas-bg: 0 0% 98%;
   --card-surface: 0 0% 100%;
   --panel-surface: 0 0% 96%;
-  --border-subtle: 220 13% 91%;
-  --accent-glow: 217 91% 60%;
-  --font-ui-sans: 'HarmonyOS Sans SC', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
-  --font-mono: 'Maple Mono', 'Cascadia Code', 'SF Mono', Menlo, Consolas, monospace;
-  --studio-action: #315b73;
-  --studio-action-hover: #274b5f;
-  --studio-accent: #315b73;
-  --studio-accent-soft: #ebf1f4;
-  --studio-shadow: 0 12px 34px #26313a14, 0 2px 6px #26313a0a;
+  --border-subtle: 0 0% 92%;
+  --accent-glow: 0 0% 45%;
+  --font-mono: var(--font-ui-mono, 'JetBrains Mono Variable', 'PingFang SC', 'Microsoft YaHei', 'Workbench Han SC', monospace);
+  --studio-action: #262626;
+  --studio-action-hover: #3b3b3b;
+  --studio-action-foreground: #fafafa;
+  --studio-accent: #262626;
+  --studio-accent-soft: #f0f0f0;
+  --studio-shadow: 0 12px 32px rgb(0 0 0 / 0.08), 0 2px 6px rgb(0 0 0 / 0.04);
   --safe-area-top: env(safe-area-inset-top, 0px);
   --safe-area-right: env(safe-area-inset-right, 0px);
   --safe-area-bottom: env(safe-area-inset-bottom, 0px);
@@ -36,13 +38,13 @@ html {
   color-scheme: light;
   overflow-y: auto;
   background: transparent !important;
-  color: #1c1917;
+  color: #262626;
 }
 
 html.dark {
   color-scheme: dark;
   background: transparent !important;
-  color: #f5f5f4;
+  color: #e5e5e5;
 }
 
 body {
@@ -50,7 +52,7 @@ body {
   padding: 0;
   -webkit-user-select: none;
   user-select: none;
-  font-family: var(--font-ui-sans), sans-serif;
+  font-family: var(--font-ui-sans);
 }
 
 /* The host supplies the page texture when the workbench is embedded. */
@@ -99,25 +101,26 @@ body.drag-selecting * {
 }
 
 .dark {
-  --background: 216 13% 15%;
-  --foreground: 0 0% 93%;
-  --muted: 240 4% 16%;
-  --muted-foreground: 0 0% 66%;
-  --border: 0 0% 24%;
-  --input: 240 4% 22%;
-  --primary: 217 91% 60%;
-  --primary-foreground: 0 0% 100%;
-  --sidebar: 240 5% 12%;
-  --sidebar-foreground: 0 0% 98%;
-  --canvas-bg: 240 6% 4%;
-  --card-surface: 0 0% 13%;
-  --panel-surface: 0 0% 17%;
-  --border-subtle: 0 0% 20%;
-  --studio-action: #345e75;
-  --studio-action-hover: #3e6e87;
-  --studio-accent: #9ec7dc;
-  --studio-accent-soft: #303f49;
-  --studio-shadow: 0 12px 34px #0006;
+  --background: 0 0% 7%;
+  --foreground: 0 0% 90%;
+  --muted: 0 0% 15%;
+  --muted-foreground: 0 0% 64%;
+  --border: 0 0% 20%;
+  --input: 0 0% 20%;
+  --primary: 0 0% 90%;
+  --primary-foreground: 0 0% 9%;
+  --sidebar: 0 0% 9%;
+  --sidebar-foreground: 0 0% 90%;
+  --canvas-bg: 0 0% 6%;
+  --card-surface: 0 0% 10%;
+  --panel-surface: 0 0% 15%;
+  --border-subtle: 0 0% 18%;
+  --studio-action: #e5e5e5;
+  --studio-action-hover: #d4d4d4;
+  --studio-action-foreground: #171717;
+  --studio-accent: #e5e5e5;
+  --studio-accent-soft: #262626;
+  --studio-shadow: 0 12px 32px #0006;
 }
 
 .dark * {
@@ -726,12 +729,12 @@ input[type="number"] {
 
 .studio-submit {
   font-size: 0.875rem;
-  font-weight: 650;
+  font-weight: 500;
 }
 
 .studio-submit-primary {
   background: var(--studio-action);
-  color: #fff;
+  color: var(--studio-action-foreground);
 }
 
 .studio-submit-primary:hover:not(:disabled) {
@@ -771,19 +774,19 @@ input[type="number"] {
 @media (hover: hover) {
   .studio-task-neutral:hover {
     transform: translateY(-2px);
-    border-color: rgb(49 91 115 / 0.28);
-    box-shadow: 0 12px 28px rgb(15 23 42 / 0.10), 0 2px 6px rgb(15 23 42 / 0.05);
+    border-color: rgb(0 0 0 / 0.22);
+    box-shadow: 0 12px 28px rgb(0 0 0 / 0.08), 0 2px 6px rgb(0 0 0 / 0.04);
   }
 
   .dark .studio-task-neutral:hover {
-    border-color: rgb(158 199 220 / 0.32);
+    border-color: rgb(255 255 255 / 0.24);
     box-shadow: 0 12px 28px rgb(0 0 0 / 0.32);
   }
 }
 
 .studio-task-selected {
   border-color: var(--studio-accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--studio-accent) 28%, transparent), 0 8px 20px rgb(49 91 115 / 0.12);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--studio-accent) 20%, transparent), 0 8px 20px rgb(0 0 0 / 0.08);
 }
 
 .studio-task-layout {
@@ -911,13 +914,13 @@ input[type="number"] {
 
 .studio-density-btn-active {
   background: hsl(var(--card-surface));
-  color: #315b73;
-  box-shadow: 0 1px 3px rgb(15 23 42 / 0.08);
+  color: hsl(var(--foreground));
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.08);
 }
 
 .dark .studio-density-btn-active {
   background: rgb(255 255 255 / 0.12);
-  color: #93c5fd;
+  color: hsl(var(--foreground));
   box-shadow: none;
 }
 

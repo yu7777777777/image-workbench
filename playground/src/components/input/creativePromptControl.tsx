@@ -122,7 +122,7 @@ function PromptPicker({ onClose }: { onClose: () => void }) {
         </p>
       ))}
       <div className="flex flex-wrap items-center justify-end gap-2">
-        <CreativeLibraryLink className="mr-auto text-sm underline underline-offset-4" onNavigate={() => dialog.current?.close()} />
+        <CreativeLibraryLink kind="prompt" className="mr-auto text-sm underline underline-offset-4" onNavigate={() => dialog.current?.close()} />
         <button type="button" className="studio-agent-control" onClick={() => dialog.current?.close()}>取消</button>
       </div>
     </div>

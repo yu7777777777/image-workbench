@@ -16,11 +16,18 @@ from urllib.parse import urlencode
 from services.config import config
 from services.account_refresh_scheduler import RefreshCoordinator
 from services.log_service import (
+    AUTO_REMOVED_INVALID,
+    AUTO_REMOVED_LIMITED,
     LOG_TYPE_ACCOUNT,
     log_service,
 )
 from services.storage.base import StorageBackend
 from utils.helper import anonymize_token
+
+
+_ACCOUNT_USAGE_PERIODS = (1, 7, 30)
+_ACCOUNT_PLANS = ("free", "Plus", "Pro", "ProLite", "Team", "Enterprise")
+_ACCOUNT_USAGE_TZ = timezone(timedelta(hours=8))
 
 
 class AccountService:
@@ -1222,7 +1229,7 @@ class AccountService:
             return False
         removed = bool(self.delete_accounts([access_token])["removed"])
         if removed:
-            log_service.add(LOG_TYPE_ACCOUNT, "自动移除异常账号",
+            log_service.add(LOG_TYPE_ACCOUNT, AUTO_REMOVED_INVALID,
                             {"source": event, "token": anonymize_token(access_token)})
         elif access_token:
             self.update_account(access_token, {"status": "异常", "quota": 0}, quiet=quiet)
@@ -1499,7 +1506,7 @@ class AccountService:
             if account.get("status") == "限流" and config.auto_remove_rate_limited_accounts:
                 self._accounts.pop(access_token, None)
                 self._save_accounts({access_token})
-                log_service.add(LOG_TYPE_ACCOUNT, "自动移除限流账号", {"token": anonymize_token(access_token)})
+                log_service.add(LOG_TYPE_ACCOUNT, AUTO_REMOVED_LIMITED, {"token": anonymize_token(access_token)})
                 return None
             self._accounts[access_token] = account
             self._save_accounts({access_token})
@@ -1604,7 +1611,7 @@ class AccountService:
             if account.get("status") == "限流" and config.auto_remove_rate_limited_accounts:
                 self._accounts.pop(access_token, None)
                 self._save_accounts({access_token})
-                log_service.add(LOG_TYPE_ACCOUNT, "自动移除限流账号", {"token": anonymize_token(access_token)})
+                log_service.add(LOG_TYPE_ACCOUNT, AUTO_REMOVED_LIMITED, {"token": anonymize_token(access_token)})
                 return None
             self._accounts[access_token] = account
             self._save_accounts({access_token})
@@ -2099,6 +2106,60 @@ class AccountService:
         with self._lock:
             self._stats_cache = result
             return deepcopy(result)
+
+    @staticmethod
+    def _summarize_pool_status(total: int, status_counts: dict[str, int], total_quota: int) -> dict[str, int]:
+        return {
+            "total": total,
+            "normal": status_counts["正常"],
+            "limited": status_counts["限流"],
+            "abnormal": status_counts["异常"],
+            "disabled": status_counts["禁用"],
+            "other_status": total - sum(status_counts.values()),
+            "remaining_quota": total_quota,
+        }
+
+    def get_pool_status(self) -> dict[str, int]:
+        with self._lock:
+            items, status_counts, total_quota = self._get_account_query_snapshot_locked()
+        return self._summarize_pool_status(len(items), status_counts, total_quota)
+
+    def get_pool_analysis(self, now: datetime) -> dict[str, Any]:
+        with self._lock:
+            items, status_counts, total_quota = self._get_account_query_snapshot_locked()
+
+        plans = {plan: {"accounts": 0, "remaining_quota": 0} for plan in (*_ACCOUNT_PLANS, "other")}
+        cutoffs = {days: now - timedelta(days=days) for days in _ACCOUNT_USAGE_PERIODS}
+        recent = {days: 0 for days in _ACCOUNT_USAGE_PERIODS}
+        for account in items:
+            plan = self._normalize_account_type(account.get("type"))
+            bucket = plans.get(plan, plans["other"])
+            bucket["accounts"] += 1
+            if account.get("status") == "正常":
+                bucket["remaining_quota"] += max(0, int(account.get("quota") or 0))
+
+            raw = account.get("last_used_at")
+            if not raw:
+                continue
+            try:
+                last_used = datetime.fromisoformat(str(raw))
+            except ValueError:
+                continue
+            # The legacy last_used_at writer stores a Beijing time string without its offset.
+            if last_used.tzinfo is None:
+                last_used = last_used.replace(tzinfo=_ACCOUNT_USAGE_TZ)
+            for days, cutoff in cutoffs.items():
+                if cutoff <= last_used <= now:
+                    recent[days] += 1
+
+        return {
+            **self._summarize_pool_status(len(items), status_counts, total_quota),
+            "free": plans["free"]["accounts"],
+            "memberships": sum(plans[plan]["accounts"] for plan in _ACCOUNT_PLANS if plan != "free"),
+            "other_plan": plans["other"]["accounts"],
+            "plans": [{"plan": plan, **counts} for plan, counts in plans.items() if counts["accounts"]],
+            "recent_used": recent,
+        }
 
     def account_health(self) -> dict:
         stats = self.get_stats()

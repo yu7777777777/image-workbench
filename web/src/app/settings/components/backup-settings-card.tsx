@@ -72,6 +72,8 @@ const includeLabels: Array<{ key: keyof BackupInclude; label: string }> = [
   { key: "accounts_snapshot", label: "账号快照" },
   { key: "auth_keys_snapshot", label: "用户密钥快照" },
   { key: "images", label: "图片文件目录" },
+  { key: "knowledge", label: "知识库（含私有文档）" },
+  { key: "analytics", label: "使用统计记录" },
 ];
 
 export function BackupSettingsCard() {
@@ -164,38 +166,24 @@ export function BackupSettingsCard() {
 
   return (
     <>
-      <Card className="rounded-2xl border-white/80 bg-white/90 shadow-sm">
-        <CardContent className="space-y-6 p-6">
-          <div className="flex items-start justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <div className="flex size-10 items-center justify-center rounded-xl bg-stone-100">
-                <CloudUpload className="size-5 text-stone-600" />
-              </div>
-              <div>
-                <h2 className="text-lg font-semibold tracking-tight">R2 备份管理</h2>
-                <p className="text-sm text-stone-500">将关键数据定时备份到 Cloudflare R2，支持可选加密、轮替、手动执行与历史清理。</p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <Badge variant={backupState?.running ? "warning" : backupState?.last_status === "success" ? "success" : "secondary"} className="rounded-md">
-                {backupState?.running ? "备份中" : backupState?.last_status === "success" ? "最近成功" : backupState?.last_status === "error" ? "最近失败" : "未执行"}
-              </Badge>
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-stone-200 bg-stone-50 px-4 py-3 text-sm leading-6 text-stone-600">
-            账号与用户密钥会从当前存储后端导出逻辑快照，不依赖底层是 `json`、`sqlite` 还是 `postgres`。图片目录默认不备份，避免备份体积过大。
+      <Card className="w-full">
+        <CardContent className="space-y-5 p-5">
+          <div className="flex items-center justify-between gap-4">
+            <h2 className="text-sm font-medium text-foreground">Cloudflare R2 备份</h2>
+            <Badge variant={backupState?.running ? "warning" : backupState?.last_status === "success" ? "success" : "secondary"} className="rounded-md">
+              {backupState?.running ? "备份中" : backupState?.last_status === "success" ? "最近成功" : backupState?.last_status === "error" ? "最近失败" : "未执行"}
+            </Badge>
           </div>
 
           <div className="grid gap-4 md:grid-cols-2">
-            <label className="flex items-center gap-3 rounded-xl border border-stone-200 bg-white px-4 py-3 text-sm text-stone-700">
+            <label className="flex items-center gap-2.5 rounded-lg border border-border px-3.5 py-2.5 text-sm">
               <Checkbox
                 checked={Boolean(backup.enabled)}
                 onCheckedChange={(checked) => setBackupField("enabled", Boolean(checked))}
               />
               启用定时备份
             </label>
-            <label className="flex items-center gap-3 rounded-xl border border-stone-200 bg-white px-4 py-3 text-sm text-stone-700">
+            <label className="flex items-center gap-2.5 rounded-lg border border-border px-3.5 py-2.5 text-sm">
               <Checkbox
                 checked={Boolean(backup.encrypt)}
                 onCheckedChange={(checked) => setBackupField("encrypt", Boolean(checked))}
@@ -203,63 +191,56 @@ export function BackupSettingsCard() {
               启用备份加密
             </label>
 
-          <div className="space-y-2">
-            <label className="text-sm text-stone-700">Cloudflare Account ID</label>
-            <Input value={String(backup.account_id || "")} onChange={(event) => setBackupField("account_id", event.target.value)} className="h-10 rounded-xl border-stone-200 bg-white" />
+          <div className="space-y-1.5">
+            <label className="text-xs text-muted-foreground">Cloudflare Account ID</label>
+            <Input value={String(backup.account_id || "")} onChange={(event) => setBackupField("account_id", event.target.value)} />
           </div>
-          <div className="space-y-2">
-            <label className="text-sm text-stone-700">Bucket 名称</label>
-            <Input value={String(backup.bucket || "")} onChange={(event) => setBackupField("bucket", event.target.value)} className="h-10 rounded-xl border-stone-200 bg-white" />
-          </div>
-
-          <div className="space-y-2">
-            <label className="text-sm text-stone-700">Access Key ID</label>
-            <Input value={String(backup.access_key_id || "")} onChange={(event) => setBackupField("access_key_id", event.target.value)} className="h-10 rounded-xl border-stone-200 bg-white" />
-          </div>
-          <div className="space-y-2">
-            <label className="text-sm text-stone-700">Secret Access Key</label>
-            <Input type="password" value={String(backup.secret_access_key || "")} onChange={(event) => setBackupField("secret_access_key", event.target.value)} className="h-10 rounded-xl border-stone-200 bg-white" />
+          <div className="space-y-1.5">
+            <label className="text-xs text-muted-foreground">Bucket 名称</label>
+            <Input value={String(backup.bucket || "")} onChange={(event) => setBackupField("bucket", event.target.value)} />
           </div>
 
-          <div className="space-y-2">
-            <label className="text-sm text-stone-700">备份前缀</label>
-            <Input value={String(backup.prefix || "")} onChange={(event) => setBackupField("prefix", event.target.value)} placeholder="backups" className="h-10 rounded-xl border-stone-200 bg-white" />
-            <p className="text-xs text-stone-500">R2 内对象前缀，例如 `backups/prod`。</p>
+          <div className="space-y-1.5">
+            <label className="text-xs text-muted-foreground">Access Key ID</label>
+            <Input value={String(backup.access_key_id || "")} onChange={(event) => setBackupField("access_key_id", event.target.value)} />
           </div>
-          <div className="space-y-2">
-            <label className="text-sm text-stone-700">定时备份间隔</label>
-            <Input value={String(backup.interval_minutes || "")} onChange={(event) => setBackupField("interval_minutes", event.target.value)} placeholder="360" className="h-10 rounded-xl border-stone-200 bg-white" />
-            <p className="text-xs text-stone-500">单位分钟，服务启动后会按此间隔自动轮询执行。</p>
+          <div className="space-y-1.5">
+            <label className="text-xs text-muted-foreground">Secret Access Key</label>
+            <Input type="password" value={String(backup.secret_access_key || "")} onChange={(event) => setBackupField("secret_access_key", event.target.value)} />
           </div>
 
-          <div className="space-y-2">
-            <label className="text-sm text-stone-700">保留备份数量</label>
-            <Input value={String(backup.rotation_keep || "")} onChange={(event) => setBackupField("rotation_keep", event.target.value)} placeholder="10" className="h-10 rounded-xl border-stone-200 bg-white" />
-            <p className="text-xs text-stone-500">成功上传后自动删除更旧的备份。填 `0` 表示不自动轮替。</p>
+          <div className="space-y-1.5">
+            <label className="text-xs text-muted-foreground">对象前缀</label>
+            <Input value={String(backup.prefix || "")} onChange={(event) => setBackupField("prefix", event.target.value)} placeholder="backups/prod" />
           </div>
-          <div className="space-y-2">
-            <label className="text-sm text-stone-700">加密口令</label>
-            <Input type="password" value={String(backup.passphrase || "")} onChange={(event) => setBackupField("passphrase", event.target.value)} placeholder={backup.encrypt ? "启用加密后必填" : "留空"} className="h-10 rounded-xl border-stone-200 bg-white" />
-            <p className="text-xs text-stone-500">仅在启用加密时使用。请妥善保管，否则无法解密备份内容。</p>
+          <div className="space-y-1.5">
+            <label className="text-xs text-muted-foreground">定时备份间隔（分钟）</label>
+            <Input value={String(backup.interval_minutes || "")} onChange={(event) => setBackupField("interval_minutes", event.target.value)} placeholder="360" />
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-xs text-muted-foreground">保留份数（0 为不清理）</label>
+            <Input value={String(backup.rotation_keep || "")} onChange={(event) => setBackupField("rotation_keep", event.target.value)} placeholder="10" />
+          </div>
+          <div className="space-y-1.5">
+            <label className="text-xs text-muted-foreground">加密口令</label>
+            <Input type="password" value={String(backup.passphrase || "")} onChange={(event) => setBackupField("passphrase", event.target.value)} placeholder={backup.encrypt ? "启用加密后必填" : "留空"} />
           </div>
           </div>
 
-          <div className="space-y-3 rounded-xl border border-stone-200 bg-white px-4 py-4">
-          <div>
-            <div className="text-sm font-medium text-stone-800">备份内容</div>
-            <p className="mt-1 text-xs text-stone-500">按组件勾选需要进入备份包的数据。</p>
-          </div>
-          <div className="grid gap-3 md:grid-cols-3">
-            {includeLabels.map((item) => (
-              <label key={item.key} className="flex items-center gap-3 text-sm text-stone-700">
-                <Checkbox
-                  checked={Boolean(backup.include[item.key])}
-                  onCheckedChange={(checked) => setBackupInclude(item.key, Boolean(checked))}
-                />
-                {item.label}
-              </label>
-            ))}
-          </div>
+          <div className="space-y-3 rounded-xl border border-border bg-muted/20 p-4">
+            <div className="text-xs font-medium text-muted-foreground">备份内容</div>
+            <div className="grid gap-2.5 md:grid-cols-3">
+              {includeLabels.map((item) => (
+                <label key={item.key} className="flex items-center gap-2.5 text-sm">
+                  <Checkbox
+                    checked={Boolean(backup.include[item.key])}
+                    onCheckedChange={(checked) => setBackupInclude(item.key, Boolean(checked))}
+                  />
+                  {item.label}
+                </label>
+              ))}
+            </div>
           </div>
 
           <div className="grid gap-3 rounded-xl border border-stone-200 bg-stone-50 px-4 py-4 text-sm text-stone-600 md:grid-cols-3">

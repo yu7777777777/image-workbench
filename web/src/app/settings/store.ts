@@ -167,6 +167,8 @@ function normalizeConfig(config: SettingsConfig): SettingsConfig {
         accounts_snapshot: true,
         auth_keys_snapshot: true,
         images: false,
+        knowledge: false,
+        analytics: false,
       },
     };
   return {
@@ -233,6 +235,8 @@ function normalizeConfig(config: SettingsConfig): SettingsConfig {
         accounts_snapshot: Boolean(backup.include?.accounts_snapshot ?? true),
         auth_keys_snapshot: Boolean(backup.include?.auth_keys_snapshot ?? true),
         images: Boolean(backup.include?.images ?? false),
+        knowledge: Boolean(backup.include?.knowledge ?? false),
+        analytics: Boolean(backup.include?.analytics ?? false),
       },
     },
     shared_profiles: Array.isArray(config.shared_profiles)

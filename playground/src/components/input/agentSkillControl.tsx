@@ -27,12 +27,12 @@ export default function AgentSkillControl({
         type="button"
         className="studio-agent-control studio-agent-skill"
         aria-haspopup="dialog"
-        aria-label={skill ? `编辑生图技能，${skill.name}` : '添加生图技能'}
+        aria-label={skill ? `编辑 Agent 预设，${skill.name}` : '添加 Agent 预设'}
         title={skill?.name}
         onClick={() => setSkillEditorOpen(true)}
       >
         {skill ? <EditIcon aria-hidden="true" className="size-4 shrink-0" /> : <PlusIcon aria-hidden="true" className="size-4 shrink-0" />}
-        <span className="truncate">{skill ? skill.name : '添加生图技能'}</span>
+        <span className="truncate">{skill ? skill.name : '添加 Agent 预设'}</span>
       </button>
       {skillEditorOpen && (
         <AgentSkillEditor
@@ -81,7 +81,7 @@ function AgentSkillEditor({
     try {
       const imported = readAgentSkillMarkdown(await file.text(), file.name)
       if (!normalizeAgentSkill(imported)) {
-        setError(`技能需要包含正文，长度最多 ${AGENT_SKILL_TEXT_LIMIT.toLocaleString()} 个字符。`)
+        setError(`预设需要包含正文，长度最多 ${AGENT_SKILL_TEXT_LIMIT.toLocaleString()} 个字符。`)
         return
       }
       setName(imported.name)
@@ -111,7 +111,7 @@ function AgentSkillEditor({
         }}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 id={titleId} className="text-base font-semibold">{skill ? '编辑生图技能' : '添加生图技能'}</h2>
+          <h2 id={titleId} className="text-base font-semibold">{skill ? '编辑 Agent 预设' : '添加 Agent 预设'}</h2>
           <button type="button" className="studio-agent-control" disabled={reading} onClick={() => fileRef.current?.click()}>
             导入 Markdown
           </button>
@@ -129,14 +129,14 @@ function AgentSkillEditor({
         </div>
         {canUseCreative && (
           <div className="flex flex-col gap-1.5">
-            <label className="flex flex-col gap-1.5 text-sm font-medium">收藏的生图技能
+            <label className="flex flex-col gap-1.5 text-sm font-medium">收藏的 Agent 预设
               <select className="studio-agent-skill-field" value={presetId} disabled={presets.status !== 'ready' || !presets.items.length || reading} onChange={(event) => {
                 const item = presets.items.find(({ id }) => id === event.target.value)
                 if (!item) return
                 const { instructions } = readAgentSkillMarkdown(item.content, item.display_title)
                 const saved = normalizeAgentSkill({ name: item.display_title, instructions })
                 if (!saved) {
-                  setError('此生图技能的内容不符合要求。')
+                  setError('此 Agent 预设的内容不符合要求。')
                   return
                 }
                 setError('')
@@ -144,7 +144,7 @@ function AgentSkillEditor({
                 setInstructions(saved.instructions)
                 setPresetId(item.id)
               }}>
-                <option value="" disabled>{presets.status === 'loading' ? '正在读取…' : presets.status === 'error' ? '收藏读取失败' : presets.items.length ? '选择收藏的技能' : '在创意广场收藏技能后可选'}</option>
+                <option value="" disabled>{presets.status === 'loading' ? '正在读取…' : presets.status === 'error' ? '收藏读取失败' : presets.items.length ? '选择收藏的预设' : '在资源管理收藏预设后可选'}</option>
                 {presets.items.map(({ id, display_title, tags }) => (
                   <option key={id} value={id}>
                     {tags?.length ? `${display_title} · ${tags.slice(0, 2).map((tag) => `#${tag}`).join(' ')}` : display_title}
@@ -166,7 +166,7 @@ function AgentSkillEditor({
           />
         </label>
         <label className="flex flex-col gap-1.5">
-          <span className="text-sm font-medium">技能步骤</span>
+          <span className="text-sm font-medium">预设指令</span>
           <textarea
             className="studio-agent-skill-field"
             value={instructions}
@@ -179,7 +179,7 @@ function AgentSkillEditor({
         {error && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{error}</p>}
         <div className="flex flex-wrap items-center justify-end gap-2">
           {canUseCreative && (
-            <CreativeLibraryLink className="mr-auto text-sm underline underline-offset-4" onNavigate={() => dialogRef.current?.close()} />
+            <CreativeLibraryLink kind="skill" className="mr-auto text-sm underline underline-offset-4" onNavigate={() => dialogRef.current?.close()} />
           )}
           {skill && (
             <button
@@ -190,7 +190,7 @@ function AgentSkillEditor({
                 dialogRef.current?.close()
               }}
             >
-              移除技能
+              移除预设
             </button>
           )}
           <button type="button" className="studio-agent-control" onClick={() => dialogRef.current?.close()}>取消</button>

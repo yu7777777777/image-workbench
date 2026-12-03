@@ -1,55 +1,40 @@
 "use client";
 
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { LoaderCircle } from "lucide-react";
+import { useRouter, useSearchParams } from "next/navigation";
 
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useAuthGuard } from "@/lib/use-auth-guard";
 import { getSessionOwner, type StoredAuthSession } from "@/store/auth";
 import { AccountSettingsCard } from "./components/account-settings-card";
 import { ApiDocsCard } from "./components/api-docs-card";
 import { GallerySettingsCard } from "./components/gallery-settings-card";
-import { SettingsHeader } from "./components/settings-header";
-import { StandaloneChatSettingsCard } from "./components/standalone-chat-settings-card";
+import { SettingsSections } from "./components/settings-sections";
+import { memberSettingsSections } from "./sections";
 
 const AdminSettingsPageContent = lazy(() => import("./components/admin-settings-page"));
 
-const userSettingsTabs = [
-  { value: "account", title: "账号与安全" },
-  { value: "workspace", title: "工作台" },
-  { value: "chat", title: "独立对话" },
-  { value: "api-docs", title: "接口接入" },
-];
-
-function UserSettingsPageContent({ initialSession }: { initialSession: StoredAuthSession }) {
+function UserSettingsPageContent({
+  initialSession,
+  requestedSection,
+}: {
+  initialSession: StoredAuthSession;
+  requestedSection: string | null;
+}) {
   const [session, setSession] = useState(initialSession);
   const owner = getSessionOwner(session);
   return (
-    <div className="min-w-0 pt-5">
-      <SettingsHeader />
-      <Tabs defaultValue="account" className="gap-5">
-        <div className="hide-scrollbar sticky top-[calc(48px+env(safe-area-inset-top))] z-20 overflow-x-auto rounded-xl border border-border bg-card p-1.5 sm:top-0 sm:p-2">
-          <TabsList variant="line" aria-label="设置分类" className="grid w-full grid-cols-4 gap-1 sm:flex sm:w-auto sm:min-w-max sm:justify-start">
-            {userSettingsTabs.map((tab) => (
-              <TabsTrigger key={tab.value} value={tab.value} className="rounded-md px-1.5 text-xs data-[state=active]:font-semibold after:!bottom-0 sm:px-3.5 sm:text-sm">
-                {tab.title}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-        </div>
-        <TabsContent value="account">
-          <AccountSettingsCard session={session} onSessionChange={setSession} />
-        </TabsContent>
-        <TabsContent value="workspace">
-          <GallerySettingsCard showSharedProfiles={false} owner={owner} />
-        </TabsContent>
-        <TabsContent value="chat">
-          <StandaloneChatSettingsCard owner={owner} />
-        </TabsContent>
-        <TabsContent value="api-docs">
-          <ApiDocsCard />
-        </TabsContent>
-      </Tabs>
+    <div className="admin-page min-w-0">
+      <SettingsSections
+        compact
+        sections={memberSettingsSections}
+        requestedSection={requestedSection}
+        panels={{
+          account: <AccountSettingsCard session={session} onSessionChange={setSession} />,
+          workspace: <GallerySettingsCard showSharedProfiles={false} owner={owner} />,
+          "api-docs": <ApiDocsCard />,
+        }}
+      />
     </div>
   );
 }
@@ -63,26 +48,48 @@ function SettingsLoading() {
   );
 }
 
-export default function SettingsPage() {
+function SettingsPageContent() {
+  const requestedSection = useSearchParams().get("section");
+  const router = useRouter();
   const { session: guardedSession } = useAuthGuard();
   const [sessionOverride, setSessionOverride] = useState<StoredAuthSession | null>(null);
   const session = sessionOverride && guardedSession && sessionOverride.subjectId === guardedSession.subjectId
     ? sessionOverride
     : guardedSession;
+  const redirectToChat = Boolean(session) && requestedSection === "chat";
 
-  if (!session) return <SettingsLoading />;
+  useEffect(() => {
+    if (redirectToChat) router.replace("/chat/");
+  }, [redirectToChat, router]);
+
+  if (!session || redirectToChat) return <SettingsLoading />;
 
   if (session.role === "admin") {
     return (
-      <Suspense fallback={<SettingsLoading />}>
-        <AdminSettingsPageContent
-          owner={getSessionOwner(session)}
-          session={session}
-          onSessionChange={setSessionOverride}
-        />
-      </Suspense>
+      <AdminSettingsPageContent
+        owner={getSessionOwner(session)}
+        session={session}
+        onSessionChange={setSessionOverride}
+        requestedSection={requestedSection}
+      />
     );
   }
 
-  return <UserSettingsPageContent key={session.subjectId} initialSession={session} />;
+  return (
+    <UserSettingsPageContent
+      key={session.subjectId}
+      initialSession={session}
+      requestedSection={requestedSection}
+    />
+  );
+}
+
+export default function SettingsPage() {
+  return (
+    <div data-plain-background>
+      <Suspense fallback={<SettingsLoading />}>
+        <SettingsPageContent />
+      </Suspense>
+    </div>
+  );
 }

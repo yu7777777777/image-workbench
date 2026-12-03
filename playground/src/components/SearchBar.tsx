@@ -320,7 +320,7 @@ export default function SearchBar() {
               aria-pressed={isSelectionActive}
               className={`inline-flex items-center gap-1.5 h-9 px-2.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
                 isSelectionActive
-                  ? 'border-[#315b73] bg-[#315b73] text-white hover:bg-[#284c61]'
+                  ? 'border-neutral-900 bg-neutral-900 text-white hover:bg-neutral-800 dark:border-neutral-100 dark:bg-neutral-100 dark:text-neutral-900 dark:hover:bg-neutral-200'
                   : 'studio-filter-control text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white'
               }`}
             >

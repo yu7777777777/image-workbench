@@ -259,11 +259,15 @@ export function poolFetch(fetcher: typeof fetch, origin: string, getKey: () => s
     const isFal = token === 'Key ' + POOL_KEY
     if (!isFal && token !== 'Bearer ' + POOL_KEY) return fetcher(input, init)
     const url = new URL(input instanceof Request ? input.url : String(input), origin)
+    const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase()
     const allowedPath = isFal
       ? /^\/v1\/workbench\/shared\/[^/]+\/fal$/.test(url.pathname)
       : url.pathname.startsWith('/v1/') ||
-        ((init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase() === 'GET' &&
-          /^\/api\/creative(?:\/[0-9a-f-]{36}(?:\/cover)?)?$/.test(url.pathname))
+        (method === 'GET' && (
+          /^\/api\/creative(?:\/[0-9a-f-]{36}(?:\/cover)?)?$/.test(url.pathname) ||
+          /^\/api\/knowledge\/(?:search|[0-9a-f]{32}\/preview)$/.test(url.pathname)
+        )) ||
+        (method === 'POST' && url.pathname === '/api/analytics/me/browser-image-calls')
     if (url.origin !== origin || !allowedPath) {
       throw new Error('本站登录凭据只能用于本站 API，请为其他服务单独填写密钥。')
     }
