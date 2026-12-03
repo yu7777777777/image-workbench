@@ -6,11 +6,14 @@ import io
 import json
 import os
 import random
+import sqlite3
 import subprocess
 import tarfile
 import threading
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.parse import quote, urlencode
 
 from curl_cffi import requests
@@ -646,6 +649,10 @@ class BackupService:
             if include.get("images"):
                 self._add_file_to_archive(archive, TAGS_FILE, "data/image_tags.json")
                 self._add_directory_to_archive(archive, config.images_dir, "data/images")
+            if include.get("knowledge"):
+                self._add_sqlite_to_archive(archive, DATA_DIR / "knowledge.db")
+            if include.get("analytics"):
+                self._add_sqlite_to_archive(archive, DATA_DIR / "analytics.db")
         return buffer.getvalue()
 
     def _add_bytes_to_archive(self, archive: tarfile.TarFile, name: str, payload: bytes) -> None:
@@ -658,6 +665,16 @@ class BackupService:
         if not source.exists() or not source.is_file():
             return
         archive.add(source, arcname=arcname)
+
+    def _add_sqlite_to_archive(self, archive: tarfile.TarFile, source: Path) -> None:
+        if not source.is_file():
+            return
+        with TemporaryDirectory(prefix="workbench-backup-") as directory:
+            snapshot = Path(directory) / source.name
+            with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)) as current:
+                with closing(sqlite3.connect(snapshot)) as backup:
+                    current.backup(backup)
+            self._add_file_to_archive(archive, snapshot, f"data/{source.name}")
 
     def _add_directory_to_archive(self, archive: tarfile.TarFile, source_dir: Path, arcname_root: str) -> None:
         if not source_dir.exists() or not source_dir.is_dir():

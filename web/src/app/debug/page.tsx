@@ -25,7 +25,7 @@ export default function DebugPage() {
   }
 
   return (
-    <Tabs defaultValue="skills" className="flex w-full min-w-0 flex-col gap-5 pt-5">
+    <Tabs defaultValue="skills" className="admin-page flex w-full min-w-0 flex-col gap-5">
       <div className="overflow-x-auto rounded-xl border border-border bg-card p-2">
         <TabsList variant="line" aria-label="调试分类" className="min-w-max justify-start">
           {tabs.map(({ value, title }) => (

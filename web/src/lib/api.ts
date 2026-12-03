@@ -231,6 +231,8 @@ export type BackupInclude = {
   accounts_snapshot: boolean;
   auth_keys_snapshot: boolean;
   images: boolean;
+  knowledge: boolean;
+  analytics: boolean;
 };
 
 export type BackupSettings = {

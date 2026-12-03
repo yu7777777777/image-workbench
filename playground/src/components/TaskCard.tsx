@@ -408,8 +408,8 @@ export default function TaskCard({
           }}
           className={`absolute top-2 right-2 z-20 flex h-6 w-6 items-center justify-center rounded-full border transition-all ${
             isSelected
-              ? 'border-[#315b73] bg-[#315b73] text-white shadow-sm'
-              : 'border-slate-400/70 bg-white/88 text-transparent hover:border-[#315b73] hover:bg-white shadow-sm backdrop-blur-md dark:border-white/35 dark:bg-gray-900/75 dark:hover:border-blue-400'
+              ? 'border-neutral-900 bg-neutral-900 text-white shadow-sm dark:border-neutral-100 dark:bg-neutral-100 dark:text-neutral-900'
+              : 'border-neutral-400/70 bg-white/88 text-transparent hover:border-neutral-900 hover:bg-white shadow-sm backdrop-blur-md dark:border-white/35 dark:bg-neutral-900/75 dark:hover:border-white'
           }`}
         >
           <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">

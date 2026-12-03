@@ -49,6 +49,13 @@ def test_exported_pages_serve_both_route_spellings(tmp_path: Path, monkeypatch):
     assert client.get("/_next/static/missing.js").status_code == 404
     assert client.get("/unknown-page").text == "<main>Home</main>"
 
+    fonts = tmp_path / "fonts"
+    fonts.mkdir()
+    (fonts / "ui.woff2").write_bytes(b"wOF2fixture")
+    font = client.get("/fonts/ui.woff2")
+    assert font.headers["content-type"] == "font/woff2"
+    assert font.content == b"wOF2fixture"
+
 
 def test_linux_flat_page_segment_preferred_over_stale_nested_directory(tmp_path: Path, monkeypatch):
     """复现线上问题：Linux Release 扁平导出覆盖在旧版目录式导出之上时，单页跳转必须命中当前版本而非残留旧目录。"""

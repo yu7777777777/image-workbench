@@ -136,36 +136,36 @@ export default function LoginPage() {
   const title = mode === "setup-admin"
     ? "初始化超级管理员"
     : mode === "register"
-      ? "注册新账号"
-      : "欢迎回来";
+      ? "注册账号"
+      : "登录 AI 创作平台";
   const subtitle = mode === "setup-admin"
-    ? "首次使用账号密码登录，请验证原管理员密钥并设置超级管理员账号。"
+    ? "验证原管理员密钥并创建超管账号"
     : mode === "register"
-      ? "提交注册申请，管理员审核通过后即可登录。"
-      : "使用用户名和密码登录，继续使用图片创作与管理功能。";
+      ? "提交后由管理员审核"
+      : "";
 
   return (
     <div className="grid min-h-[calc(100vh-1rem)] w-full place-items-center px-4 py-6">
       <HeaderActions className="fixed top-4 right-4 z-10" versionMode="badge-only" />
-      <Card className="w-full max-w-[460px] rounded-[28px] border-border bg-card shadow-[0_28px_90px_rgba(38,49,58,0.10)]">
-        <CardContent className="space-y-6 p-6 sm:p-8">
-          <div className="space-y-3.5 text-center">
-            <FishLogo className="mx-auto h-15 w-22" animated />
-            <div className="space-y-1.5">
-              <h1 className="text-2xl font-semibold tracking-tight text-foreground sm:text-[28px]">{title}</h1>
-              <p className="text-sm leading-6 text-muted-foreground">{subtitle}</p>
+      <Card className="w-full max-w-[420px] rounded-2xl border-border bg-card shadow-sm">
+        <CardContent className="space-y-5 p-6 sm:p-8">
+          <div className="space-y-3 text-center">
+            <FishLogo className="mx-auto h-12 w-18" animated />
+            <div className="space-y-1">
+              <h1 className="text-xl font-semibold tracking-tight text-foreground">{title}</h1>
+              {subtitle ? <p className="text-xs text-muted-foreground">{subtitle}</p> : null}
             </div>
           </div>
 
           {!needsAdminSetup && registrationEnabled ? (
-            <div role="tablist" aria-label="登录或注册" className="grid grid-cols-2 gap-1 rounded-2xl bg-muted/70 p-1">
+            <div role="tablist" aria-label="登录或注册" className="grid grid-cols-2 gap-1 rounded-lg bg-muted p-1">
               <button
                 type="button"
                 role="tab"
                 aria-selected={mode === "login"}
                 onClick={() => switchMode("login")}
                 disabled={isSubmitting}
-                className={`h-9 rounded-xl text-sm font-medium transition-colors ${
+                className={`h-8 rounded-md text-sm font-medium transition-colors ${
                   mode === "login"
                     ? "bg-card text-foreground shadow-xs"
                     : "text-muted-foreground hover:text-foreground"

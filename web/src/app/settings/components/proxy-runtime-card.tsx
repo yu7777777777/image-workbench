@@ -21,6 +21,90 @@ import {
 
 import { useSettingsStore } from "../store";
 
+export function GlobalProxyCard() {
+  const [isTestingProxy, setIsTestingProxy] = useState(false);
+  const [proxyTestResult, setProxyTestResult] = useState<ProxyTestResult | null>(null);
+  const config = useSettingsStore((state) => state.config);
+  const isLoading = useSettingsStore((state) => state.isLoadingConfig);
+  const isSaving = useSettingsStore((state) => state.isSavingConfig);
+  const saveConfig = useSettingsStore((state) => state.saveConfig);
+  const setProxy = useSettingsStore((state) => state.setProxy);
+
+  const handleTestProxy = async () => {
+    const candidate = String(config?.proxy || "").trim();
+    if (!candidate) {
+      toast.error("请先填写代理地址");
+      return;
+    }
+    setIsTestingProxy(true);
+    setProxyTestResult(null);
+    try {
+      const data = await testProxy(candidate);
+      setProxyTestResult(data.result);
+      if (data.result.ok) {
+        toast.success(`代理可用（${data.result.latency_ms} ms，HTTP ${data.result.status}）`);
+      } else {
+        toast.error(`代理不可用：${data.result.error ?? "未知错误"}`);
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "测试代理失败");
+    } finally {
+      setIsTestingProxy(false);
+    }
+  };
+
+  return (
+    <Card>
+      <CardContent className="space-y-4 p-5">
+        <h2 className="text-sm font-medium">全局代理</h2>
+        {isLoading ? <p role="status" className="text-xs text-muted-foreground">正在读取…</p> : (
+          <div className="space-y-2.5">
+            <label htmlFor="global-proxy-url" className="text-xs text-muted-foreground">代理地址（留空直连，支持 URL 或 host:port:user:pass）</label>
+            <Input
+              id="global-proxy-url"
+              value={String(config?.proxy || "")}
+              onChange={(event) => {
+                setProxy(event.target.value);
+                setProxyTestResult(null);
+              }}
+              placeholder="http://127.0.0.1:7890"
+            />
+            {proxyTestResult ? (
+              <div
+                className={`rounded-lg border px-3 py-2 text-xs leading-5 ${
+                  proxyTestResult.ok
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800/60 dark:bg-emerald-950/30 dark:text-emerald-300"
+                    : "border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-800/60 dark:bg-rose-950/30 dark:text-rose-300"
+                }`}
+              >
+                {proxyTestResult.ok
+                  ? `代理可用：HTTP ${proxyTestResult.status}，${proxyTestResult.latency_ms} ms`
+                  : `代理不可用：${proxyTestResult.error ?? "未知错误"}（${proxyTestResult.latency_ms} ms）`}
+              </div>
+            ) : null}
+            <div className="flex flex-wrap justify-end gap-2 pt-1">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void handleTestProxy()}
+                disabled={isTestingProxy}
+              >
+                {isTestingProxy ? <LoaderCircle className="size-3.5 animate-spin" /> : <PlugZap className="size-3.5" />}
+                测试代理
+              </Button>
+              <Button type="button" size="sm" disabled={isSaving || !config} onClick={() => void saveConfig()}>
+                {isSaving ? <LoaderCircle className="size-3.5 animate-spin" /> : <Save className="size-3.5" />}
+                保存
+              </Button>
+            </div>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 export function ProxyRuntimeCard() {
   const [isTestingProxy, setIsTestingProxy] = useState(false);
   const [isTestingClearance, setIsTestingClearance] = useState(false);
@@ -37,9 +121,9 @@ export function ProxyRuntimeCard() {
 
   if (isLoadingConfig || !config?.proxy_runtime) {
     return (
-      <Card className="rounded-2xl border-white/80 bg-white/90 shadow-sm">
+      <Card className="w-full">
         <CardContent className="flex items-center justify-center p-10">
-          <LoaderCircle className="size-5 animate-spin text-stone-400" />
+          <LoaderCircle className="size-5 animate-spin text-muted-foreground" />
         </CardContent>
       </Card>
     );

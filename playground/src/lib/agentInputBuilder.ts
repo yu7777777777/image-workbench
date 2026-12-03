@@ -18,6 +18,7 @@ interface BuildAgentApiInputOptions {
   loadImage: LoadImage
   maxHistoryImageRounds?: number
   includeReferencedImages?: boolean
+  textOnly?: boolean
 }
 
 interface BuildAgentContinuationInputOptions {
@@ -195,6 +196,13 @@ function createAssistantFallbackItem(text: string) {
 export async function buildAgentApiInput(options: BuildAgentApiInputOptions): Promise<unknown[]> {
   const input: unknown[] = []
   const rounds = getAgentRoundPath(options.conversation, options.currentRound.id)
+  if (options.textOnly) {
+    return rounds.flatMap((round) => options.conversation.messages
+      .filter((message) => message.roundId === round.id && (message.role === 'user' || round.id !== options.currentRound.id))
+      .map((message) => message.role === 'user'
+        ? { role: 'user', content: [{ type: 'input_text', text: message.content }] }
+        : createAssistantFallbackItem(message.content)))
+  }
   const maxHistoryImageRounds = options.maxHistoryImageRounds ?? DEFAULT_AGENT_HISTORY_IMAGE_ROUNDS
 
   for (let i = 0; i < rounds.length; i++) {

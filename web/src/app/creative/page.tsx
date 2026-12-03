@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Check, Copy, Library, Plus, Search, Star, Tag, X } from "lucide-react";
@@ -15,8 +16,10 @@ import { useAuthGuard } from "@/lib/use-auth-guard";
 import { CreativeExampleGallery, CreativeExampleInput, CreativeImage, prepareExampleUploadData, type EditableExample } from "./creative-images";
 import "./creative.css";
 
-const categories = { prompt: "生图提示词", skill: "Agent 生图技能" } as const;
+const categories = { prompt: "生图提示词", skill: "Agent 预设" } as const;
 const filters = { all: "全部", ...categories } as const;
+const entryTitles = { prompt: "生图提示词", skill: "Agent 预设", all: "创意广场" } as const;
+const createLabels = { prompt: "新建提示词", skill: "新建 Agent 预设", all: "新建条目" } as const;
 const useDescriptions = {
   prompt: "填入画廊、Agent 或画布，生成前可以继续编辑。",
   skill: "应用到当前 Agent 对话，指导它梳理需求、优化提示词或分步生图。",
@@ -109,17 +112,28 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
-export default function CreativePage() {
-  const { isCheckingAuth, session } = useAuthGuard();
-  if (isCheckingAuth) return <div className="admin-page text-sm text-muted-foreground" role="status">正在加载创意广场…</div>;
-  return session
-    ? <CreativeLibrary key={session.subjectId} storageKey={`creative-filters:${session.subjectId}`} isAdmin={session.role === "admin"} />
-    : null;
+function CreativeLoading() {
+  return <div className="admin-page text-sm text-muted-foreground" role="status">正在加载创意资源…</div>;
 }
 
-function CreativeMasonry({ items, pending, onOpen, onFavorite }: {
+function CreativePageContent() {
+  const kindParam = useSearchParams().get("kind");
+  const entryKind = kindParam === "prompt" || kindParam === "skill" ? kindParam : undefined;
+  const { isCheckingAuth, session } = useAuthGuard();
+  if (isCheckingAuth) return <CreativeLoading />;
+  if (!session) return null;
+  const storageKey = `creative-filters:${session.subjectId}${entryKind ? `:${entryKind}` : ""}`;
+  return <CreativeLibrary key={storageKey} storageKey={storageKey} entryKind={entryKind} isAdmin={session.role === "admin"} />;
+}
+
+export default function CreativePage() {
+  return <Suspense fallback={<CreativeLoading />}><CreativePageContent /></Suspense>;
+}
+
+function CreativeMasonry({ items, pending, showKindLabel = true, onOpen, onFavorite }: {
   items: Item[];
   pending: string[];
+  showKindLabel?: boolean;
   onOpen: (item: Item) => void;
   onFavorite: (item: Item) => void;
 }) {
@@ -187,9 +201,9 @@ function CreativeMasonry({ items, pending, onOpen, onFavorite }: {
               </div>
             </> : (
               <div className="grid gap-2 p-4">
-                <span className="pr-10 text-xs text-muted-foreground">{categories[item.kind]}</span>
+                {showKindLabel && <span className="pr-10 text-xs text-muted-foreground">{categories[item.kind]}</span>}
                 {item.title && <h2 className="break-words pr-9 text-base font-semibold">{item.title}</h2>}
-                <p className="line-clamp-3 text-sm leading-5 text-muted-foreground [overflow-wrap:anywhere]">{previewContent(item)}</p>
+                <p className={`line-clamp-3 text-sm leading-5 text-muted-foreground [overflow-wrap:anywhere]${!showKindLabel && !item.title ? " pr-9" : ""}`}>{previewContent(item)}</p>
                 {item.tags.length > 0 && (
                   <div className="flex flex-wrap gap-1 pt-0.5">
                     {item.tags.slice(0, 3).map((tag) => (
@@ -217,10 +231,13 @@ function CreativeMasonry({ items, pending, onOpen, onFavorite }: {
   </div>;
 }
 
-function CreativeLibrary({ storageKey, isAdmin }: { storageKey: string; isAdmin: boolean }) {
+function CreativeLibrary({ storageKey, entryKind, isAdmin }: { storageKey: string; entryKind?: Kind; isAdmin: boolean }) {
   const [items, setItems] = useState<Item[]>([]);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
-  const [viewFilters, setFilters] = useState(() => readFilters(storageKey));
+  const [viewFilters, setFilters] = useState(() => {
+    const saved = readFilters(storageKey);
+    return entryKind ? { ...saved, kind: entryKind } : saved;
+  });
   const { kind: filter, query, favoritesOnly, tag: activeTag } = viewFilters;
   const [selected, setSelected] = useState<Item | null>(null);
   const [lightboxOpen, setLightboxOpen] = useState(false);
@@ -241,17 +258,17 @@ function CreativeLibrary({ storageKey, isAdmin }: { storageKey: string; isAdmin:
     setLightboxOpen(false);
   }, [selected?.id]);
 
-  async function refresh() {
+  const refresh = useCallback(async () => {
     setStatus("loading");
     try {
-      const data = await httpRequest<{ items: Item[] }>("/api/creative");
+      const data = await httpRequest<{ items: Item[] }>(entryKind ? `/api/creative?kind=${entryKind}` : "/api/creative");
       setItems(data.items.map((item) => ({ ...item, tags: Array.isArray(item.tags) ? item.tags : [] })));
       setStatus("ready");
     } catch {
       setStatus("error");
     }
-  }
-  useEffect(() => { void refresh(); }, []);
+  }, [entryKind]);
+  useEffect(() => { void refresh(); }, [refresh]);
   useEffect(() => {
     try { window.sessionStorage.setItem(storageKey, JSON.stringify(viewFilters)); } catch {}
   }, [storageKey, viewFilters]);
@@ -343,37 +360,33 @@ function CreativeLibrary({ storageKey, isAdmin }: { storageKey: string; isAdmin:
 
   return (
     <section className="admin-page space-y-5">
-      <header className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">创意广场</h1>
-        </div>
-        <div className="flex flex-wrap items-center gap-3">
-          <p role="status" className="text-sm text-muted-foreground empty:hidden">{notice}</p>
-          <Button disabled={status === "loading"} onClick={() => { setNotice(""); setEditing("new"); }}><Plus />新建条目</Button>
-        </div>
-      </header>
+      <h1 className="sr-only">{entryTitles[entryKind ?? "all"]}</h1>
 
-      <div className="space-y-3 border-b pb-3">
+      <div className="space-y-3 border-b border-border pb-3.5">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap gap-1" aria-label="筛选条目类型">
-            {(Object.keys(filters) as Filters["kind"][]).map((kind) => (
-              <Button key={kind} size="sm" variant={filter === kind ? "secondary" : "ghost"} className={filter === kind ? "bg-primary/10 font-semibold text-primary" : undefined} aria-pressed={filter === kind} onClick={() => setFilters({ ...viewFilters, kind })}>
-                {filters[kind]}
-                {status === "ready" && <span className="ml-1 text-xs opacity-70">{counts[kind]}</span>}
-              </Button>
-            ))}
-          </div>
-          <div className="flex w-full items-center gap-2 sm:w-auto">
+          <div className="flex flex-wrap items-center gap-2">
+            {!entryKind && <div className="flex flex-wrap gap-1" aria-label="筛选条目类型">
+              {(Object.keys(filters) as Filters["kind"][]).map((kind) => (
+                <Button key={kind} size="sm" variant={filter === kind ? "secondary" : "ghost"} className={filter === kind ? "bg-primary/10 font-semibold text-primary" : undefined} aria-pressed={filter === kind} onClick={() => setFilters({ ...viewFilters, kind })}>
+                  {filters[kind]}
+                  {status === "ready" && <span className="ml-1 text-xs opacity-70">{counts[kind]}</span>}
+                </Button>
+              ))}
+            </div>}
             <Button type="button" variant={favoritesOnly ? "secondary" : "outline"}
               aria-pressed={favoritesOnly} onClick={() => setFilters({ ...viewFilters, favoritesOnly: !favoritesOnly })}>
               <Star aria-hidden="true" className={favoritesOnly ? "fill-amber-400 text-amber-600 dark:text-amber-400" : ""} />
               只看收藏
               {status === "ready" && <span className="ml-0.5 text-xs opacity-70">{counts.favorites}</span>}
             </Button>
-            <label className="relative min-w-0 flex-1 sm:w-64">
+            <label className="relative min-w-0 flex-1 sm:w-64 sm:flex-none">
               <Search aria-hidden="true" className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input className="pl-9" type="search" placeholder="搜索名称、正文或标签" aria-label="搜索创意条目" value={query} onChange={(event) => setFilters({ ...viewFilters, query: event.target.value })} />
             </label>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <p role="status" className="text-sm text-muted-foreground empty:hidden">{notice}</p>
+            <Button disabled={status === "loading"} onClick={() => { setNotice(""); setEditing("new"); }}><Plus />{createLabels[entryKind ?? "all"]}</Button>
           </div>
         </div>
 
@@ -422,18 +435,18 @@ function CreativeLibrary({ storageKey, isAdmin }: { storageKey: string; isAdmin:
       {status === "loading" && <p role="status" className="text-sm text-muted-foreground">正在读取条目…</p>}
       {status === "error" && <div className="flex items-center gap-3 text-sm"><p role="alert">读取条目失败</p><Button size="sm" variant="outline" onClick={() => void refresh()}>重试</Button></div>}
       {status === "ready" && (visible.length ? (
-        <CreativeMasonry items={visible} pending={pendingFavorites} onOpen={setSelected} onFavorite={(item) => void toggleFavorite(item)} />
+        <CreativeMasonry items={visible} pending={pendingFavorites} showKindLabel={!entryKind} onOpen={setSelected} onFavorite={(item) => void toggleFavorite(item)} />
       ) : (
         <div className="grid min-h-56 place-content-center justify-items-center gap-3 rounded-xl border bg-card p-6 text-center">
           <Library aria-hidden="true" className="size-6 text-muted-foreground" />
           <p className="text-sm font-medium">{favoritesOnly && !items.some((item) => item.is_favorite) ? "还没有收藏" : items.length ? "没有符合条件的条目" : "还没有创意条目"}</p>
           {(favoritesOnly || activeTag || query) && (
-            <Button size="sm" variant="outline" onClick={() => setFilters({ kind: "all", query: "", favoritesOnly: false, tag: "" })}>
+            <Button size="sm" variant="outline" onClick={() => setFilters({ kind: entryKind ?? "all", query: "", favoritesOnly: false, tag: "" })}>
               浏览全部条目
             </Button>
           )}
           {!items.length && !favoritesOnly && (
-            <Button size="sm" variant="outline" onClick={() => setEditing("new")}><Plus />新建第一个条目</Button>
+            <Button size="sm" variant="outline" onClick={() => setEditing("new")}><Plus />{entryKind ? createLabels[entryKind] : "新建第一个条目"}</Button>
           )}
         </div>
       ))}
@@ -495,10 +508,10 @@ function CreativeLibrary({ storageKey, isAdmin }: { storageKey: string; isAdmin:
                 )}
                 <div className="grid min-w-0 gap-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h2 className="text-sm font-semibold">{selected.kind === "skill" ? "技能步骤" : "提示词"}</h2>
+                    <h2 className="text-sm font-semibold">{selected.kind === "skill" ? "预设指令" : "提示词"}</h2>
                     <div className="flex items-center gap-1.5">
                       {selected.kind === "skill" && (
-                        <div className="inline-flex rounded-lg border bg-muted/50 p-0.5 text-xs" role="group" aria-label="技能展示模式">
+                        <div className="inline-flex rounded-lg border bg-muted/50 p-0.5 text-xs" role="group" aria-label="预设展示模式">
                           <button
                             type="button"
                             aria-pressed={skillViewMode === "preview"}
@@ -592,10 +605,17 @@ function CreativeLibrary({ storageKey, isAdmin }: { storageKey: string; isAdmin:
 
       {editing && <CreativeEditor
         item={editing === "new" ? undefined : editing}
+        entryKind={entryKind}
         suggestedTags={allTags}
         onClose={() => setEditing(null)}
         onSave={(saved) => {
           const normalized = { ...saved, tags: Array.isArray(saved.tags) ? saved.tags : [] };
+          if (entryKind && normalized.kind !== entryKind) {
+            setItems((current) => current.filter(({ id }) => id !== normalized.id));
+            setEditing(null);
+            setNotice(`已保存并移至${entryTitles[normalized.kind]}`);
+            return;
+          }
           setItems((current) => [normalized, ...current.filter(({ id }) => id !== normalized.id)]);
           // 保留用户当前筛选条件，仅在冲突会隐藏刚保存条目时最小化放宽对应条件。
           setFilters((current) => {
@@ -615,13 +635,14 @@ function CreativeLibrary({ storageKey, isAdmin }: { storageKey: string; isAdmin:
   );
 }
 
-function CreativeEditor({ item, suggestedTags, onClose, onSave }: {
+function CreativeEditor({ item, entryKind, suggestedTags, onClose, onSave }: {
   item?: Item;
+  entryKind?: Kind;
   suggestedTags: string[];
   onClose: () => void;
   onSave: (item: Item) => void;
 }) {
-  const [kind, setKind] = useState<Kind>(item?.kind ?? "prompt");
+  const [kind, setKind] = useState<Kind>(item?.kind ?? entryKind ?? "prompt");
   const [title, setTitle] = useState(item?.title ?? "");
   const [content, setContent] = useState(item?.content ?? "");
   const [tags, setTags] = useState<string[]>(item?.tags ?? []);
@@ -710,13 +731,13 @@ function CreativeEditor({ item, suggestedTags, onClose, onSave }: {
 
   return <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
     <DialogContent className="max-h-[88dvh] overflow-y-auto sm:max-w-xl">
-      <DialogHeader><DialogTitle>{item ? "编辑条目" : "新建创意条目"}</DialogTitle><DialogDescription>{useDescriptions[kind]}</DialogDescription></DialogHeader>
+      <DialogHeader><DialogTitle>{item ? "编辑条目" : entryKind ? createLabels[entryKind] : "新建创意条目"}</DialogTitle><DialogDescription>{useDescriptions[kind]}</DialogDescription></DialogHeader>
       <form className="grid gap-4" onSubmit={(event) => { event.preventDefault(); }}>
-        <label className="grid gap-1.5 text-sm font-medium">类型
+        {(item || !entryKind) && <label className="grid gap-1.5 text-sm font-medium">类型
           <select className="h-9 rounded-md border bg-background px-3" value={kind} onChange={(event) => setKind(event.target.value as Kind)}>
             {(Object.keys(categories) as Kind[]).map((key) => <option key={key} value={key}>{categories[key]}</option>)}
           </select>
-        </label>
+        </label>}
         <label className="grid gap-1.5 text-sm font-medium">名称（可选）<Input value={title} maxLength={60} onChange={(event) => setTitle(event.target.value)} /></label>
 
         <div className="grid gap-1.5">
@@ -815,7 +836,7 @@ function CreativeEditor({ item, suggestedTags, onClose, onSave }: {
 
         <label className="grid gap-1.5 text-sm font-medium">
           <span className="flex items-center justify-between">
-            <span>{kind === "prompt" ? "提示词" : "技能步骤"}</span>
+            <span>{kind === "prompt" ? "提示词" : "预设指令"}</span>
             <span className="text-xs font-normal text-muted-foreground">{content.length} / 16000</span>
           </span>
           <Textarea className="min-h-36" value={content} required maxLength={16_000} onChange={(event) => setContent(event.target.value)} />

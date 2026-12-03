@@ -1860,7 +1860,7 @@ export default function InputBar() {
                 {historyOpen && <HistoryModal placement="above" onClose={closeHistory} ignoreOutsideClickRef={historyButtonRef} />}
               </>
             )}
-            {activeAgentConversation && (
+            {activeAgentConversation && !activeAgentConversation.knowledgeProtected && (
               <AgentSkillControl
                 key={activeAgentConversation.id}
                 skill={activeAgentConversation.skill}
@@ -2071,7 +2071,7 @@ export default function InputBar() {
                   </div>
                 ) : currentModelQuota !== null ? (
                   <div
-                    className="flex items-center self-center px-2.5 py-1.5 rounded-xl border border-blue-200/60 bg-blue-50/70 text-blue-700 dark:border-blue-500/20 dark:bg-blue-500/10 dark:text-blue-300 text-xs font-medium shadow-sm whitespace-nowrap select-none"
+                    className="flex items-center self-center px-2.5 py-1.5 rounded-lg border border-neutral-200 bg-neutral-100/80 text-neutral-700 dark:border-white/10 dark:bg-white/[0.06] dark:text-neutral-300 text-xs font-medium whitespace-nowrap select-none"
                     title={`当前模型（${selectedModel}）可用额度：${currentModelQuota.toLocaleString()}（号池总额度：${quotaData?.totalQuota.toLocaleString() || 0}）`}
                   >
                     {currentModelQuota === 0 ? '当前模型暂无额度' : `剩余额度 ${currentModelQuota.toLocaleString()}`}
@@ -2146,7 +2146,7 @@ export default function InputBar() {
                   </div>
                 ) : currentModelQuota !== null ? (
                   <div
-                    className="flex items-center px-2.5 py-1 rounded-lg bg-blue-50/80 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-medium"
+                    className="flex items-center px-2.5 py-1 rounded-lg bg-neutral-100/80 dark:bg-white/[0.06] text-neutral-700 dark:text-neutral-300 text-xs font-medium"
                     title={`当前模型（${selectedModel}）可用额度：${currentModelQuota.toLocaleString()}（号池总额度：${quotaData?.totalQuota.toLocaleString() || 0}）`}
                   >
                     {currentModelQuota === 0 ? '暂无额度' : `剩余额度 ${currentModelQuota.toLocaleString()}`}

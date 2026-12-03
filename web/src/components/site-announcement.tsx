@@ -1,7 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, Bell, Info, LoaderCircle, Megaphone } from "lucide-react";
+import { AlertTriangle, Info, LoaderCircle, Megaphone } from "lucide-react";
+import { Notification02Icon } from "@hugeicons/core-free-icons";
+import { AppIcon } from "@/components/ui/app-icon";
 import { toast } from "sonner";
 
 import { Badge } from "@/components/ui/badge";
@@ -141,7 +143,7 @@ export function SiteAnnouncementControl({
         onClick={() => setOpen(true)}
         className="workspace-rail-link relative"
       >
-        <Bell aria-hidden="true" className="size-4" />
+        <AppIcon icon={Notification02Icon} className="size-4" />
         {unread ? (
           <span className={cn("absolute top-1.5 right-1.5 size-2 rounded-full ring-2 ring-background", meta.dotClass)} />
         ) : null}
@@ -459,15 +461,9 @@ export function AnnouncementEditorDialog({
 
 export function AnnouncementSettingsCard() {
   return (
-    <Card className="rounded-2xl border-border/80 shadow-xs">
+    <Card className="w-full">
       <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-base font-semibold">
-          <Megaphone className="size-4 text-primary" />
-          站点公告管理
-        </CardTitle>
-        <CardDescription>
-          发布后所有登录用户进入平台时会看到一次弹窗公告，并可在导航栏随时重新查看。
-        </CardDescription>
+        <CardTitle>站点公告</CardTitle>
       </CardHeader>
       <CardContent>
         <AnnouncementEditorForm />

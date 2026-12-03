@@ -18,7 +18,7 @@ export function HeaderActions({
   versionMode?: VersionDisplayMode;
 }) {
   return (
-    <div className={cn("flex items-center", compact ? "flex-row sm:flex-col gap-0.5" : "gap-2 sm:gap-3", className)}>
+    <div className={cn("flex items-center", compact ? "gap-0.5" : "gap-2 sm:gap-3", className)}>
       <ThemeToggle className={compact ? "workspace-theme-trigger" : undefined} />
       <VersionReleaseDialog compact={compact} canUpgrade={canUpgrade} mode={versionMode} />
     </div>

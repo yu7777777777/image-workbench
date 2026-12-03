@@ -285,15 +285,31 @@ def image_result_content(result: dict[str, Any]) -> str:
     return str(result.get("message") or "Image generation completed.")
 
 
-def image_chat_response(body: dict[str, Any]) -> dict[str, Any]:
-    model, prompt, n, images = chat_image_args(body)
-    result = collect_image_outputs(stream_image_outputs_with_pool(ConversationRequest(
+def _chat_image_outputs(
+    body: dict[str, Any], model: str, prompt: str, n: int, images: list[tuple[bytes, str, str]],
+) -> Iterator[ImageOutput]:
+    observe = body.get("image_output_callback")
+    timing_callback = body.get("image_timing_callback")
+    request = ConversationRequest(
         prompt=prompt,
         model=model,
         n=n,
         response_format="b64_json",
         images=encode_images(images) or None,
-    )))
+        image_timing_callback=timing_callback if callable(timing_callback) else None,
+    )
+    outputs = (stream_image_outputs_with_pool(request, report_failed_slots=True)
+               if callable(observe) else stream_image_outputs_with_pool(request))
+    for output in outputs:
+        if callable(observe) and output.kind in {"result", "failure"}:
+            observe(output.data, output.kind == "failure")
+        if output.kind != "failure":
+            yield output
+
+
+def image_chat_response(body: dict[str, Any]) -> dict[str, Any]:
+    model, prompt, n, images = chat_image_args(body)
+    result = collect_image_outputs(_chat_image_outputs(body, model, prompt, n, images))
     response = completion_response(model, image_result_content(result), int(result.get("created") or 0) or None)
     usage = image_usage(
         input_text_tokens=count_text_tokens(prompt, model),
@@ -306,14 +322,7 @@ def image_chat_response(body: dict[str, Any]) -> dict[str, Any]:
 
 def image_chat_events(body: dict[str, Any]) -> Iterator[dict[str, Any]]:
     model, prompt, n, images = chat_image_args(body)
-    image_outputs = stream_image_outputs_with_pool(ConversationRequest(
-        prompt=prompt,
-        model=model,
-        n=n,
-        response_format="b64_json",
-        images=encode_images(images) or None,
-    ))
-    yield from stream_image_chat_completion(image_outputs, model)
+    yield from stream_image_chat_completion(_chat_image_outputs(body, model, prompt, n, images), model)
 
 
 def stream_image_chat_completion(image_outputs: Iterable[ImageOutput], model: str) -> Iterator[dict[str, Any]]:

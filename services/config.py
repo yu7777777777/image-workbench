@@ -25,6 +25,8 @@ DEFAULT_BACKUP_INCLUDE = {
     "accounts_snapshot": True,
     "auth_keys_snapshot": True,
     "images": False,
+    "knowledge": False,
+    "analytics": False,
 }
 
 DEFAULT_IMAGE_STORAGE = {

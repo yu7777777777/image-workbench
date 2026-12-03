@@ -1,4 +1,4 @@
-import { defineConfig, loadEnv } from 'vite'
+import { defineConfig, loadEnv, searchForWorkspaceRoot, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import { existsSync, readFileSync } from 'fs'
 import { resolve } from 'path'
@@ -6,6 +6,20 @@ import { fileURLToPath } from 'url'
 import { normalizeDevProxyConfig } from './src/lib/devProxy'
 
 const pkg = JSON.parse(readFileSync('./package.json', 'utf-8'))
+const uiFontDirectory = fileURLToPath(new URL('../web/public/fonts/', import.meta.url))
+
+const uiFontNotices: Plugin = {
+  name: 'ui-font-notices',
+  generateBundle() {
+    for (const filename of ['JetBrainsMono-LICENSE.txt', 'Inter-LICENSE.txt', 'SourceHanSans-LICENSE.txt']) {
+      this.emitFile({
+        type: 'asset',
+        fileName: `assets/${filename}`,
+        source: readFileSync(resolve(uiFontDirectory, filename)),
+      })
+    }
+  },
+}
 
 function loadDevProxyConfig() {
   try {
@@ -61,7 +75,7 @@ export default defineConfig(async ({ command, mode }) => {
 
   return {
     envDir,
-    plugins: [react(), {
+    plugins: [react(), uiFontNotices, {
       name: 'local-dev-proxy-guard',
       configureServer(server) {
         if (!devProxyConfig?.enabled || !devProxyApiKey) return
@@ -88,6 +102,7 @@ export default defineConfig(async ({ command, mode }) => {
     },
     server: {
       host: true,
+      fs: { allow: [searchForWorkspaceRoot(process.cwd()), uiFontDirectory] },
       proxy:
         devProxyConfig?.enabled
           ? {

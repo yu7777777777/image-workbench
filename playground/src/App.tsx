@@ -219,7 +219,7 @@ export default function App() {
         if (item.kind === 'skill') {
           const { instructions } = readAgentSkillMarkdown(item.content, item.display_title)
           const skill = normalizeAgentSkill({ name: item.display_title, instructions })
-          if (!skill) throw new Error('此 Agent 生图技能的内容不符合要求')
+          if (!skill) throw new Error('此 Agent 预设的内容不符合要求')
           const conversation = state.agentConversations.find(({ id }) => id === destination)
           if (!conversation?.skill || window.confirm(`将当前对话的「${conversation.skill.name}」替换为「${skill.name}」？`)) {
             updateAgentSkill(getActiveAgentConversation().id, skill)

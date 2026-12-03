@@ -318,6 +318,7 @@ export interface AgentRound {
   assistantMessageId?: string
   prompt: string
   skill?: AgentSkill
+  knowledgeReferenced?: true
   inputImageIds: string[]
   maskTargetImageId?: string | null
   maskImageId?: string | null
@@ -334,6 +335,7 @@ export interface AgentConversation {
   id: string
   title: string
   skill?: AgentSkill
+  knowledgeProtected?: true
   activeRoundId?: string | null
   createdAt: number
   updatedAt: number

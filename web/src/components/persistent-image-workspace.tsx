@@ -162,7 +162,8 @@ function PersistentImageWorkspaceInner() {
         router.push("/settings/");
       }
       if (event.data?.type === "open-creative-library" && isImageRoute) {
-        router.push("/creative/");
+        const kind = event.data.kind;
+        router.push(kind === "prompt" || kind === "skill" ? `/creative/?kind=${kind}` : "/creative/");
       }
     };
 

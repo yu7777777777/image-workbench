@@ -62,204 +62,134 @@ export function GallerySettingsCard({ showSharedProfiles = true, owner = "" }: {
   return (
     <div className="space-y-6">
       {/* 习惯配置 */}
-      <Card className="rounded-2xl border-white/80 bg-white/90 shadow-sm">
-        <CardHeader>
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Palette className="size-5 text-stone-700" />
-              <CardTitle className="text-base font-semibold">画廊生图习惯配置</CardTitle>
-            </div>
-            {isSaved && (
-              <span className="flex items-center gap-1 text-xs text-emerald-600 font-medium animate-fade-in">
-                <Check className="size-3.5" />
-                已实时保存
-              </span>
-            )}
-          </div>
-          <CardDescription className="text-xs text-stone-500">
-            自定义画廊与 Agent 工作台的按键交互、输入框行为、重试及优化策略。
-          </CardDescription>
+      <Card className="w-full">
+        <CardHeader className="flex-row items-center justify-between space-y-0">
+          <CardTitle>工作台习惯</CardTitle>
+          {isSaved && (
+            <span className="flex items-center gap-1 text-xs text-emerald-600 font-medium">
+              <Check className="size-3.5" />
+              已保存
+            </span>
+          )}
         </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="grid gap-4 sm:grid-cols-2">
-            <label className="flex items-start gap-3 rounded-xl border border-stone-200 bg-stone-50/50 p-3.5 cursor-pointer transition hover:bg-stone-50">
+        <CardContent>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="flex items-center gap-2.5 rounded-lg border border-border px-3.5 py-2.5 text-sm cursor-pointer transition-colors hover:bg-muted/40">
               <Checkbox
                 checked={settings.enterSubmit}
                 onCheckedChange={(v) => updateSetting("enterSubmit", Boolean(v))}
-                className="mt-0.5"
               />
-              <div className="space-y-1">
-                <span className="text-sm font-medium text-stone-800">按 Enter 发送提示词</span>
-                <p className="text-xs text-stone-500">
-                  开启后按 Enter 直接提交生成，Shift + Enter 换行；关闭后按 Ctrl/Cmd + Enter 提交。
-                </p>
-              </div>
+              <span>Enter 发送（Shift+Enter 换行）</span>
             </label>
 
-            <label className="flex items-start gap-3 rounded-xl border border-stone-200 bg-stone-50/50 p-3.5 cursor-pointer transition hover:bg-stone-50">
+            <label className="flex items-center gap-2.5 rounded-lg border border-border px-3.5 py-2.5 text-sm cursor-pointer transition-colors hover:bg-muted/40">
               <Checkbox
                 checked={settings.clearInputAfterSubmit}
                 onCheckedChange={(v) => updateSetting("clearInputAfterSubmit", Boolean(v))}
-                className="mt-0.5"
               />
-              <div className="space-y-1">
-                <span className="text-sm font-medium text-stone-800">提交任务后清空输入框</span>
-                <p className="text-xs text-stone-500">
-                  开启后，提交成功创建任务时会自动清空提示词和参考图。
-                </p>
-              </div>
+              <span>提交后清空输入框</span>
             </label>
 
-            <label className="flex items-start gap-3 rounded-xl border border-stone-200 bg-stone-50/50 p-3.5 cursor-pointer transition hover:bg-stone-50">
+            <label className="flex items-center gap-2.5 rounded-lg border border-border px-3.5 py-2.5 text-sm cursor-pointer transition-colors hover:bg-muted/40">
               <Checkbox
                 checked={settings.persistInputOnRestart}
                 onCheckedChange={(v) => updateSetting("persistInputOnRestart", Boolean(v))}
-                className="mt-0.5"
               />
-              <div className="space-y-1">
-                <span className="text-sm font-medium text-stone-800">重启后加载上次的输入框</span>
-                <p className="text-xs text-stone-500">
-                  关闭后不再持久化提示词与参考图，下次启动页面时将使用空输入框。
-                </p>
-              </div>
+              <span>重启后恢复上次草稿</span>
             </label>
 
-            <label className="flex items-start gap-3 rounded-xl border border-stone-200 bg-stone-50/50 p-3.5 cursor-pointer transition hover:bg-stone-50">
+            <label className="flex items-center gap-2.5 rounded-lg border border-border px-3.5 py-2.5 text-sm cursor-pointer transition-colors hover:bg-muted/40">
               <Checkbox
                 checked={settings.reuseTaskApiProfileTemporarily}
                 onCheckedChange={(v) => updateSetting("reuseTaskApiProfileTemporarily", Boolean(v))}
-                className="mt-0.5"
               />
-              <div className="space-y-1">
-                <span className="text-sm font-medium text-stone-800">复用配置时临时复用该任务的 API 配置</span>
-                <p className="text-xs text-stone-500">
-                  开启后复用历史任务时会临时使用该任务的 API 配置；关闭后继续使用当前的 API 配置。
-                </p>
-              </div>
+              <span>复用历史任务时沿用原渠道</span>
             </label>
 
-            <label className="flex items-start gap-3 rounded-xl border border-stone-200 bg-stone-50/50 p-3.5 cursor-pointer transition hover:bg-stone-50">
+            <label className="flex items-center gap-2.5 rounded-lg border border-border px-3.5 py-2.5 text-sm cursor-pointer transition-colors hover:bg-muted/40">
               <Checkbox
                 checked={settings.alwaysShowRetryButton}
                 onCheckedChange={(v) => updateSetting("alwaysShowRetryButton", Boolean(v))}
-                className="mt-0.5"
               />
-              <div className="space-y-1">
-                <span className="text-sm font-medium text-stone-800">成功任务仍然展示重试按钮</span>
-                <p className="text-xs text-stone-500">
-                  开启后，即使任务成功生成，也会在任务卡片和详情页显示重试按钮。
-                </p>
-              </div>
+              <span>成功任务也显示重试</span>
             </label>
 
-            <label className="flex items-start gap-3 rounded-xl border border-stone-200 bg-stone-50/50 p-3.5 cursor-pointer transition hover:bg-stone-50">
+            <label className="flex items-center gap-2.5 rounded-lg border border-border px-3.5 py-2.5 text-sm cursor-pointer transition-colors hover:bg-muted/40">
               <Checkbox
                 checked={settings.allowPromptRewrite}
                 onCheckedChange={(v) => updateSetting("allowPromptRewrite", Boolean(v))}
-                className="mt-0.5"
               />
-              <div className="space-y-1">
-                <span className="text-sm font-medium text-stone-800">允许模型改写优化提示词</span>
-                <p className="text-xs text-stone-500">
-                  开启后，不再附加防改写提示词，允许模型按服务商策略优化提示词生成效果。
-                </p>
-              </div>
+              <span>允许模型改写提示词</span>
             </label>
 
-            <label className="flex items-start gap-3 rounded-xl border border-stone-200 bg-stone-50/50 p-3.5 cursor-pointer transition hover:bg-stone-50">
+            <label className="flex items-center gap-2.5 rounded-lg border border-border px-3.5 py-2.5 text-sm cursor-pointer transition-colors hover:bg-muted/40">
               <Checkbox
                 checked={settings.taskCompletionNotification}
                 onCheckedChange={(v) => updateSetting("taskCompletionNotification", Boolean(v))}
-                className="mt-0.5"
               />
-              <div className="space-y-1">
-                <span className="text-sm font-medium text-stone-800">任务完成后发送系统通知</span>
-                <p className="text-xs text-stone-500">
-                  开启后，图像生成完成或 Agent 回复结束时发送浏览器系统级通知提醒。
-                </p>
-              </div>
+              <span>完成后发送桌面通知</span>
             </label>
           </div>
         </CardContent>
       </Card>
 
       {/* Agent 配置 */}
-      <Card className="rounded-2xl border-white/80 bg-white/90 shadow-sm">
+      <Card className="w-full">
         <CardHeader>
-          <div className="flex items-center gap-2">
-            <Sparkles className="size-5 text-indigo-600" />
-            <CardTitle className="text-base font-semibold">Agent 配置</CardTitle>
-          </div>
-          <CardDescription className="text-xs text-stone-500">
-            配置 Agent 对话模式的接口方式、联网搜索与生图助手的执行轮次。具体使用哪个对话 / 生图模型，请在 Agent 输入栏选择。
-          </CardDescription>
+          <CardTitle>Agent 配置</CardTitle>
         </CardHeader>
-        <CardContent className="space-y-5">
-          <div className="space-y-2 max-w-md">
-            <Label className="text-xs font-medium text-stone-700">Agent API 模式</Label>
-            <Select
-              value={settings.agentApiConfigMode}
-              onValueChange={(val: "off" | "native" | "hybrid") => updateSetting("agentApiConfigMode", val)}
-            >
-              <SelectTrigger className="h-9 rounded-xl border-stone-200 bg-white">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent className="rounded-xl">
-                <SelectItem value="hybrid">混合模式（默认：本站账号对话 + 本站账号生图）</SelectItem>
-                <SelectItem value="native">原生（使用 Responses 内置生图工具）</SelectItem>
-                <SelectItem value="off">关闭 Agent 独立接口</SelectItem>
-              </SelectContent>
-            </Select>
-            <p className="text-xs text-stone-500">
-              默认混合模式：在 Agent 输入栏选择对话与生图模型，默认即「本站账号池 (Agent)」与「本站账号池」，直接用登录账号，无需填写 API Key。
-            </p>
-          </div>
-
-          <div className="space-y-1.5 max-w-md rounded-xl border border-stone-200 bg-stone-50/50 p-3.5">
-            <Label className="text-xs font-medium text-stone-700">可用对话模型</Label>
-            {chatProfileNames.length > 0 ? (
-              <div className="flex flex-wrap gap-1.5">
-                {chatProfileNames.map((name) => (
-                  <Badge key={name} variant="secondary" className="rounded-md text-[11px]">
-                    {name}
-                  </Badge>
-                ))}
-              </div>
-            ) : (
-              <p className="text-xs text-amber-700">
-                尚未加载到对话模型。Agent 模式默认使用「本站账号池 (Agent)」直接调本站账号，无需配置 API Key；
-                若列表仍为空，请在工作台「对话」模式刷新页面后重新查看。
-              </p>
-            )}
-          </div>
-
-          <label className="flex items-start gap-3 rounded-xl border border-stone-200 bg-stone-50/50 p-3.5 cursor-pointer transition hover:bg-stone-50 max-w-md">
-            <Checkbox
-              checked={settings.agentWebSearch}
-              onCheckedChange={(v) => updateSetting("agentWebSearch", Boolean(v))}
-              className="mt-0.5"
-            />
-            <div className="space-y-1">
-              <span className="text-sm font-medium text-stone-800">Agent 联网搜索增强</span>
-              <p className="text-xs text-stone-500">
-                开启后，Agent 可在对话中联网检索最新画风、流行词及上下文参考资料。
-              </p>
+        <CardContent className="space-y-4">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label className="text-xs text-muted-foreground">接口模式</Label>
+              <Select
+                value={settings.agentApiConfigMode}
+                onValueChange={(val: "off" | "native" | "hybrid") => updateSetting("agentApiConfigMode", val)}
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="hybrid">混合模式（默认）</SelectItem>
+                  <SelectItem value="native">原生（Responses 内置生图）</SelectItem>
+                  <SelectItem value="off">关闭 Agent 独立接口</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
-          </label>
 
-          <div className="space-y-2 max-w-md">
-            <Label className="text-xs font-medium text-stone-700">最大工具调用轮次</Label>
-            <Input
-              type="number"
-              min={1}
-              max={30}
-              value={settings.agentMaxToolRounds}
-              onChange={(e) => updateSetting("agentMaxToolRounds", Number(e.target.value) || 10)}
-              className="h-9 rounded-xl border-stone-200 bg-white"
-            />
-            <p className="text-xs text-stone-500">
-              单次任务中 Agent 连续调用工具（如修改提示词、二次出图）的最大次数，默认 10。
-            </p>
+            <div className="space-y-1.5">
+              <Label className="text-xs text-muted-foreground">最大工具调用轮次（1–30，默认 10）</Label>
+              <Input
+                type="number"
+                min={1}
+                max={30}
+                value={settings.agentMaxToolRounds}
+                onChange={(e) => updateSetting("agentMaxToolRounds", Number(e.target.value) || 10)}
+              />
+            </div>
+
+            <div className="space-y-2 rounded-lg border border-border bg-muted/25 p-3.5">
+              <Label className="text-xs text-muted-foreground">可用对话模型</Label>
+              {chatProfileNames.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {chatProfileNames.map((name) => (
+                    <Badge key={name} variant="secondary" className="rounded-md text-[11px]">
+                      {name}
+                    </Badge>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-muted-foreground">暂无已加载模型，进入工作台后自动同步。</p>
+              )}
+            </div>
+
+            <label className="flex items-center gap-2.5 self-start rounded-lg border border-border px-3.5 py-2.5 text-sm cursor-pointer transition-colors hover:bg-muted/40">
+              <Checkbox
+                checked={settings.agentWebSearch}
+                onCheckedChange={(v) => updateSetting("agentWebSearch", Boolean(v))}
+              />
+              <span>开启联网搜索增强</span>
+            </label>
           </div>
         </CardContent>
       </Card>
@@ -592,42 +522,36 @@ function SharedProfilesSection() {
   };
 
   return (
-    <Card className="rounded-2xl border-white/80 bg-white/90 shadow-sm">
+    <Card className="w-full">
       <CardHeader className="pb-3">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <Layers className="size-5 text-indigo-600" />
-              <CardTitle className="text-base font-semibold">全站共享模型库</CardTitle>
-              <Badge variant="secondary" className="text-[11px] font-normal">
-                {profiles.length} 个配置
-              </Badge>
-            </div>
-            <CardDescription className="text-xs text-stone-500">
-              管理员可在此配置供全站所有普通用户共用的外部对话或生图模型（支持 OpenAI 规范模型、Fal.ai FLUX / SD、三方中转等）。开启后普通用户免配置直接可选使用。
-            </CardDescription>
+          <div className="flex items-center gap-2">
+            <CardTitle>全站共享模型</CardTitle>
+            <Badge variant="secondary" className="text-[11px] font-normal">
+              {profiles.length}
+            </Badge>
           </div>
           <Button
             type="button"
             size="sm"
             onClick={handleOpenAdd}
-            className="h-8 gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white self-start sm:self-auto"
+            className="self-start sm:self-auto"
           >
-            <Plus className="size-4" />
+            <Plus className="size-3.5" />
             添加共享模型
           </Button>
         </div>
         {profiles.length > 0 && (
-          <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
             {[
-              { label: "已启用", value: enabledCount, tone: "text-emerald-600" },
-              { label: "对话", value: chatCount, tone: "text-blue-600" },
-              { label: "生图", value: imageCount, tone: "text-purple-600" },
-              { label: "已停用", value: profiles.length - enabledCount, tone: "text-stone-500" },
+              { label: "已启用", value: enabledCount, tone: "text-emerald-600 dark:text-emerald-400" },
+              { label: "对话", value: chatCount, tone: "text-foreground" },
+              { label: "生图", value: imageCount, tone: "text-foreground" },
+              { label: "已停用", value: profiles.length - enabledCount, tone: "text-muted-foreground" },
             ].map((stat) => (
-              <div key={stat.label} className="rounded-lg border border-stone-100 bg-stone-50/70 px-3 py-2">
-                <p className="text-[10px] text-stone-400">{stat.label}</p>
-                <p className={`mt-0.5 text-lg font-semibold ${stat.tone}`}>{stat.value}</p>
+              <div key={stat.label} className="rounded-lg border border-border bg-muted/30 px-3 py-2">
+                <p className="text-[11px] text-muted-foreground">{stat.label}</p>
+                <p className={`mt-0.5 text-lg font-medium tabular-nums ${stat.tone}`}>{stat.value}</p>
               </div>
             ))}
           </div>
@@ -635,37 +559,33 @@ function SharedProfilesSection() {
       </CardHeader>
       <CardContent>
         {profiles.length === 0 ? (
-          <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-stone-200 p-8 text-center bg-stone-50/50">
-            <Globe className="size-8 text-stone-300 mb-2" />
-            <p className="text-sm font-medium text-stone-600">暂未配置全站共享模型</p>
-            <p className="text-xs text-stone-400 mt-1 max-w-sm">
-              添加后，所有普通用户登录系统后即可在画廊及 Agent 下拉菜单中直接选择使用。
-            </p>
+          <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border p-8 text-center bg-muted/20">
+            <p className="text-sm font-medium text-foreground">暂未配置共享模型</p>
             <Button
               type="button"
               variant="outline"
               size="sm"
               onClick={handleOpenAdd}
-              className="mt-4 rounded-xl text-xs gap-1.5"
+              className="mt-3 text-xs gap-1.5"
             >
               <Plus className="size-3.5" />
-              立即添加
+              添加共享模型
             </Button>
           </div>
         ) : (
           <>
             <div className="mb-3 flex flex-col gap-2 sm:flex-row">
               <div className="relative flex-1">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-stone-400" />
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
                 <Input
                   value={searchTerm}
                   onChange={(event) => setSearchTerm(event.target.value)}
-                  placeholder="搜索名称、模型 ID 或接口地址"
-                  className="h-8 rounded-lg pl-8 text-xs"
+                  placeholder="搜索名称、模型 ID 或地址"
+                  className="h-8 pl-8 text-xs"
                 />
               </div>
               <Select value={listFilter} onValueChange={(value: typeof listFilter) => setListFilter(value)}>
-                <SelectTrigger className="h-8 w-full rounded-lg text-xs sm:w-32">
+                <SelectTrigger className="h-8 w-full text-xs sm:w-32">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -676,7 +596,7 @@ function SharedProfilesSection() {
                 </SelectContent>
               </Select>
               <Select value={groupFilter} onValueChange={setGroupFilter}>
-                <SelectTrigger className="h-8 w-full rounded-lg text-xs sm:w-32">
+                <SelectTrigger className="h-8 w-full text-xs sm:w-32">
                   <SelectValue placeholder="按分组" />
                 </SelectTrigger>
                 <SelectContent>
@@ -690,62 +610,48 @@ function SharedProfilesSection() {
                 size="sm"
                 onClick={() => void testVisibleProfiles()}
                 disabled={isTestingVisible || filteredProfiles.length === 0}
-                className="h-8 shrink-0 rounded-lg border-indigo-200 px-2.5 text-xs text-indigo-600 hover:bg-indigo-50"
-                title="测试当前筛选结果"
+                className="h-8 shrink-0 px-2.5 text-xs"
+                title="仅检查连通性，不消耗额度"
               >
                 {isTestingVisible ? <Loader2 className="mr-1 size-3.5 animate-spin" /> : <Check className="mr-1 size-3.5" />}
                 {isTestingVisible ? "测试中" : "测试当前列表"}
               </Button>
             </div>
-            <p className="mb-3 text-[11px] text-stone-400">
-              测试会检查接口连通性和模型目录，不会实际发起对话或生图请求，也不会消耗额度。
-            </p>
-            <div className="divide-y divide-stone-100 rounded-xl border border-stone-200 overflow-hidden bg-white">
+            <div className="divide-y divide-border rounded-xl border border-border overflow-hidden bg-card">
             {Object.entries(groupedProfiles).map(([groupName, entries]) => (
               <div key={groupName}>
-                <div className="flex items-center justify-between border-b border-stone-100 bg-stone-50/80 px-4 py-2">
+                <div className="flex items-center justify-between border-b border-border bg-muted/35 px-4 py-2">
                   <div className="flex items-center gap-2">
-                    <span className="text-xs font-semibold text-stone-700">{groupName}</span>
+                    <span className="text-xs font-medium text-foreground">{groupName}</span>
                     <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">{entries.length}</Badge>
                   </div>
-                  <span className="text-[10px] text-stone-400">
-                    {entries.filter(({ item }) => item.enabled !== false).length} 个启用
+                  <span className="text-[11px] text-muted-foreground">
+                    {entries.filter(({ item }) => item.enabled !== false).length} 启用
                   </span>
                 </div>
                 {entries.map(({ item, index: idx }) => (
               <div
                 key={item.id || idx}
-                className="flex flex-col sm:flex-row sm:items-center justify-between p-3.5 gap-3 hover:bg-stone-50/70 transition"
+                className="flex flex-col sm:flex-row sm:items-center justify-between p-3.5 gap-3 hover:bg-muted/30 transition-colors"
               >
                 <div className="flex items-start sm:items-center gap-3 min-w-0">
-                  <div
-                    className={`mt-0.5 sm:mt-0 flex size-8 shrink-0 items-center justify-center rounded-lg ${
-                      item.role === "chat" ? "bg-blue-50 text-blue-600" : "bg-purple-50 text-purple-600"
-                    }`}
-                  >
+                  <div className="mt-0.5 sm:mt-0 flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-foreground/80">
                     {item.role === "chat" ? <Bot className="size-4" /> : <ImageIcon className="size-4" />}
                   </div>
                   <div className="min-w-0 space-y-0.5">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-sm font-medium text-stone-800 truncate">{item.name}</span>
-                      <Badge
-                        variant="outline"
-                        className={
-                          item.role === "chat"
-                            ? "border-blue-200 bg-blue-50/50 text-blue-700 text-[10px] px-1.5 py-0"
-                            : "border-purple-200 bg-purple-50/50 text-purple-700 text-[10px] px-1.5 py-0"
-                        }
-                      >
-                        {item.role === "chat" ? "对话模型" : "生图模型"}
+                      <span className="text-sm font-medium text-foreground truncate">{item.name}</span>
+                      <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
+                        {item.role === "chat" ? "对话" : "生图"}
                       </Badge>
-                      <Badge variant="outline" className="text-stone-500 border-stone-200 text-[10px] px-1.5 py-0">
+                      <Badge variant="outline" className="text-muted-foreground text-[10px] px-1.5 py-0">
                         {item.provider === "fal" ? "Fal.ai" : item.provider === "custom" ? "自定义" : "OpenAI 兼容"}
                       </Badge>
                     </div>
-                    <div className="flex items-center gap-3 text-xs text-stone-400 truncate">
-                      <span className="font-mono text-stone-500">{item.model}</span>
+                    <div className="flex items-center gap-3 text-xs text-muted-foreground truncate">
+                      <span className="font-mono">{item.model}</span>
                       {item.base_url && <span className="truncate max-w-[200px]">{item.base_url}</span>}
-                      {item.description && <span className="text-stone-400">· {item.description}</span>}
+                      {item.description && <span>· {item.description}</span>}
                     </div>
                     {testResults[item.id] && (
                       <p className={`text-[11px] ${testResults[item.id].ok ? "text-emerald-600" : "text-rose-500"}`}>
@@ -1086,17 +992,17 @@ function SharedProfilesSection() {
                 size="sm"
                 onClick={() => void testDraft()}
                 disabled={testingId === "draft"}
-                className="mr-auto rounded-xl border-indigo-200 text-xs text-indigo-600 hover:bg-indigo-50"
+                className="mr-auto text-xs"
               >
                 {testingId === "draft" ? <Loader2 className="mr-1 size-3.5 animate-spin" /> : <Check className="mr-1 size-3.5" />}
-                测试当前配置
+                测试配置
               </Button>
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
                 onClick={() => setDialogOpen(false)}
-                className="rounded-xl text-xs"
+                className="text-xs"
               >
                 取消
               </Button>
@@ -1104,7 +1010,7 @@ function SharedProfilesSection() {
                 type="submit"
                 size="sm"
                 disabled={isSubmitting || (showMultiSelect && !anyChecked)}
-                className="rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs"
+                className="text-xs"
               >
                 {isSubmitting
                   ? "保存中..."

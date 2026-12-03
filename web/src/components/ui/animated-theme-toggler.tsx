@@ -1,9 +1,10 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
-import { Moon, Sun } from "lucide-react"
+import { Moon02Icon, Sun01Icon } from "@hugeicons/core-free-icons"
 import { flushSync } from "react-dom"
 
+import { AppIcon } from "@/components/ui/app-icon"
 import { cn } from "@/lib/utils"
 
 export type TransitionVariant =
@@ -249,7 +250,7 @@ export const AnimatedThemeToggler = ({
       className={cn(className)}
       {...props}
     >
-      {isDark ? <Sun /> : <Moon />}
+      {isDark ? <AppIcon icon={Sun01Icon} className="size-4" /> : <AppIcon icon={Moon02Icon} className="size-4" />}
       <span className="sr-only">Toggle theme</span>
     </button>
   )

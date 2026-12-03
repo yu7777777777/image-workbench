@@ -1,18 +1,23 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
+import os
 import re
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Protocol
 
 import tiktoken
+from tiktoken.model import encoding_name_for_model
 
 from services.account_service import account_service
-from services.config import config
+from services.config import DATA_DIR, config
 from services.image_storage_service import image_storage_service
 from services.openai_backend_api import ImageContentPolicyError, ImagePollTimeoutError, OpenAIBackendAPI
 from services.upload_limits import UPLOAD_LIMIT_MESSAGE, is_file_upload_limit, mark_upload_limited, upload_limited_tokens
@@ -301,14 +306,133 @@ def build_image_prompt(prompt: str, size: str | None, quality: str = "auto") -> 
     return f"{prompt.strip()}\n\n{''.join(hints)}" if hints else prompt
 
 
-def encoding_for_model(model: str):
+_ENCODING_BLOB_URLS: dict[str, str] = {
+    "o200k_base": "https://openaipublic.blob.core.windows.net/encodings/o200k_base.tiktoken",
+    "o200k_harmony": "https://openaipublic.blob.core.windows.net/encodings/o200k_base.tiktoken",
+    "cl100k_base": "https://openaipublic.blob.core.windows.net/encodings/cl100k_base.tiktoken",
+    "p50k_base": "https://openaipublic.blob.core.windows.net/encodings/p50k_base.tiktoken",
+    "p50k_edit": "https://openaipublic.blob.core.windows.net/encodings/p50k_base.tiktoken",
+    "r50k_base": "https://openaipublic.blob.core.windows.net/encodings/r50k_base.tiktoken",
+}
+
+_tokenizer_lock = threading.Lock()
+_tokenizer_retry_after: dict[str, float] = {}
+_tokenizer_loading: set[str] = set()
+_tokenizers: dict[str, tiktoken.Encoding] = {}
+
+
+def configure_tiktoken_cache_dir() -> Path | None:
+    """Persist tiktoken vocab files under data/tiktoken_cache unless overridden."""
+    if "TIKTOKEN_CACHE_DIR" in os.environ:
+        raw = os.environ["TIKTOKEN_CACHE_DIR"]
+        return Path(raw) if raw else None
+    if "DATA_GYM_CACHE_DIR" in os.environ:
+        raw = os.environ["DATA_GYM_CACHE_DIR"]
+        return Path(raw) if raw else None
+    cache_dir = DATA_DIR / "tiktoken_cache"
     try:
-        return tiktoken.encoding_for_model(model)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None
+    os.environ["TIKTOKEN_CACHE_DIR"] = str(cache_dir)
+    return cache_dir
+
+
+def _resolved_tiktoken_cache_dir() -> Path | None:
+    if "TIKTOKEN_CACHE_DIR" in os.environ:
+        raw = os.environ["TIKTOKEN_CACHE_DIR"]
+        return Path(raw) if raw else None
+    if "DATA_GYM_CACHE_DIR" in os.environ:
+        raw = os.environ["DATA_GYM_CACHE_DIR"]
+        return Path(raw) if raw else None
+    return Path(tempfile.gettempdir()) / "data-gym-cache"
+
+
+def _has_local_tokenizer_cache(name: str) -> bool:
+    blob_url = _ENCODING_BLOB_URLS.get(name)
+    if not blob_url:
+        return False
+    cache_dir = _resolved_tiktoken_cache_dir()
+    if cache_dir is None:
+        return False
+    cache_key = hashlib.sha1(blob_url.encode()).hexdigest()
+    cache_file = cache_dir / cache_key
+    try:
+        return cache_file.is_file() and cache_file.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def _load_tokenizer(name: str) -> tiktoken.Encoding | None:
+    try:
+        encoding = tiktoken.get_encoding(name)
+    except (OSError, ValueError, KeyError):
+        # Tokenizer cache misses can require a download. Usage estimation must
+        # not turn a completed model call into a failed response.
+        with _tokenizer_lock:
+            _tokenizer_retry_after[name] = time.monotonic() + 300
+        logger.warning({"event": "tokenizer_usage_estimated", "encoding": name})
+        return None
+    else:
+        with _tokenizer_lock:
+            _tokenizers[name] = encoding
+            _tokenizer_retry_after.pop(name, None)
+        return encoding
+    finally:
+        with _tokenizer_lock:
+            _tokenizer_loading.discard(name)
+
+
+def _schedule_tokenizer_warmup(name: str) -> bool:
+    with _tokenizer_lock:
+        if name in _tokenizers or name in _tokenizer_loading:
+            return False
+        if _tokenizer_retry_after.get(name, 0) > time.monotonic():
+            return False
+        _tokenizer_loading.add(name)
+    thread = threading.Thread(
+        target=_load_tokenizer,
+        args=(name,),
+        name=f"tiktoken-warmup-{name}",
+        daemon=True,
+    )
+    thread.start()
+    return True
+
+
+def warmup_default_tokenizers(names: tuple[str, ...] = ("o200k_base",)) -> None:
+    configure_tiktoken_cache_dir()
+    for name in names:
+        _schedule_tokenizer_warmup(name)
+
+
+def encoding_for_model(model: str) -> tiktoken.Encoding | None:
+    try:
+        name = encoding_name_for_model(model)
     except KeyError:
-        try:
-            return tiktoken.get_encoding("o200k_base")
-        except KeyError:
-            return tiktoken.get_encoding("cl100k_base")
+        name = "o200k_base"
+    if (encoding := _tokenizers.get(name)) is not None:
+        return encoding
+    configure_tiktoken_cache_dir()
+    if not _has_local_tokenizer_cache(name):
+        # Never block an HTTP response waiting on a remote vocab download.
+        _schedule_tokenizer_warmup(name)
+        return None
+    with _tokenizer_lock:
+        if (encoding := _tokenizers.get(name)) is not None:
+            return encoding
+        if _tokenizer_retry_after.get(name, 0) > time.monotonic():
+            return None
+        if name in _tokenizer_loading:
+            return None
+        _tokenizer_loading.add(name)
+    return _load_tokenizer(name)
+
+
+def _text_token_count(text: str, encoding: tiktoken.Encoding | None) -> int:
+    if encoding is not None:
+        return len(encoding.encode_ordinary(text))
+    return (len(text.encode("utf-8", errors="replace")) + 2) // 3
 
 
 def count_message_image_tokens(messages: list[dict[str, Any]], model: str) -> int:
@@ -322,9 +446,9 @@ def count_message_text_tokens(messages: list[dict[str, Any]], model: str) -> int
         total += 3
         for key, value in message.items():
             if key == "content" and isinstance(value, list):
-                total += len(encoding.encode(message_text(value)))
+                total += _text_token_count(message_text(value), encoding)
             elif isinstance(value, str):
-                total += len(encoding.encode(value))
+                total += _text_token_count(value, encoding)
             else:
                 continue
             if key == "name":
@@ -337,7 +461,7 @@ def count_message_tokens(messages: list[dict[str, Any]], model: str) -> int:
 
 
 def count_text_tokens(text: str, model: str) -> int:
-    return len(encoding_for_model(model).encode(text))
+    return _text_token_count(text, encoding_for_model(model)) if text else 0
 
 
 def _fit_image_size(image_bytes: bytes, requested_size: str | None) -> bytes:
@@ -400,6 +524,7 @@ class ConversationRequest:
     base_url: str | None = None
     message_as_error: bool = False
     progress_callback: Any = None  # Callable[[str], None] | None
+    image_timing_callback: Callable[[int], None] | None = None
     comments: list[ImageComment] | None = None  # 图片锚点评论（编辑场景）
     markup: bool = False  # 标注画笔编辑（输入图已含笔迹像素）
 
@@ -1945,9 +2070,19 @@ def stream_image_outputs_with_pool(
     if not is_supported_image_model(request.model):
         raise ImageGenerationError("unsupported image model,supported models: " + ", ".join(sorted(IMAGE_MODELS)))
 
+    generate = _generate_single_image
+    observe = getattr(request, "image_timing_callback", None)
+    if callable(observe):
+        def generate(image_request: ConversationRequest, index: int, total: int) -> list[ImageOutput]:
+            started = time.monotonic()
+            outputs = _generate_single_image(image_request, index, total)
+            if sum(len(output.data) for output in outputs if output.kind == "result") == 1:
+                observe(int((time.monotonic() - started) * 1000))
+            return outputs
+
     if request.n <= 1:
         # 单张图片，直接执行（无需线程池开销）
-        outputs = _generate_single_image(request, 1, 1)
+        outputs = generate(request, 1, 1)
         for output in outputs:
             yield output
         return
@@ -1960,7 +2095,7 @@ def stream_image_outputs_with_pool(
             "model": request.model,
         })
         for index in range(1, request.n + 1):
-            outputs = _generate_single_image(request, index, request.n)
+            outputs = generate(request, index, request.n)
             for output in outputs:
                 yield output
         return
@@ -1976,7 +2111,7 @@ def stream_image_outputs_with_pool(
     errors: dict[int, Exception] = {}
     with ThreadPoolExecutor(max_workers=min(request.n, config.image_task_concurrency)) as executor:
         for index in range(1, request.n + 1):
-            future = executor.submit(_generate_single_image, request, index, request.n)
+            future = executor.submit(generate, request, index, request.n)
             futures[future] = index
 
         # 按完成顺序收集结果
