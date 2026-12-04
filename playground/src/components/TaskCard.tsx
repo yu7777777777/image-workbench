@@ -703,6 +703,30 @@ export default function TaskCard({
                   </svg>
                 </TaskActionButton>
                 <TaskActionButton
+                  tooltip="发送到画布"
+                  onClick={() => {
+                    const imageId = task.outputImages?.[0]
+                    if (!imageId) return
+                    useStore.getState().sendImageToCanvas({
+                      imageId,
+                      taskId: task.id,
+                      outputIndex: 0,
+                      label: task.prompt?.slice(0, 24) || '画廊图片',
+                    })
+                  }}
+                  className="p-1.5 rounded-full hover:bg-black/[0.06] dark:hover:bg-white/[0.1] text-gray-500 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white transition disabled:opacity-30"
+                  disabled={!task.outputImages?.length}
+                >
+                  <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      strokeWidth={2}
+                      d="M4 5a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1H5a1 1 0 01-1-1V5zm10 0a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1h-4a1 1 0 01-1-1V5zM4 15a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1H5a1 1 0 01-1-1v-4zm10 2h6m-3-3v6"
+                    />
+                  </svg>
+                </TaskActionButton>
+                <TaskActionButton
                   tooltip="删除任务"
                   onClick={onDelete}
                   className="p-1.5 rounded-full hover:bg-red-50 dark:hover:bg-red-950/40 text-gray-500 dark:text-gray-300 hover:text-red-500 dark:hover:text-red-400 transition"

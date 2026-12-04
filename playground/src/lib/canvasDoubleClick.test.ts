@@ -43,7 +43,7 @@ describe('canvas node double-click guards', () => {
   })
 
   it('opens the lightbox instead of only opening a tab for cached images', () => {
-    const previewBody = sliceBetween(workspaceSource, 'const preview = ', 'const connect = ')
+    const previewBody = sliceBetween(workspaceSource, 'const preview = ', 'const pointerDown = ')
     expect(previewBody).toContain('setLightboxImageId')
   })
 })

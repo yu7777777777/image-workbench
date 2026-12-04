@@ -1,7 +1,16 @@
 import type { StateCreator } from 'zustand'
 import type { CanvasNode } from '../types'
 import type { CanvasTransform } from '../lib/canvasTransform'
+import { createLocalId } from '../lib/id'
 import type { AppState } from '../store'
+
+export interface CanvasPendingImport {
+  id: string
+  imageId: string
+  taskId?: string
+  outputIndex?: number
+  label?: string
+}
 
 export interface CanvasSlice {
   canvasNodes: CanvasNode[]
@@ -9,6 +18,7 @@ export interface CanvasSlice {
   canvasSelectedNodeIds: string[]
   canvasShowGrid: boolean
   canvasProjectName: string
+  pendingCanvasImports: CanvasPendingImport[]
   setCanvasTransform: (transform: CanvasTransform) => void
   setCanvasShowGrid: (show: boolean) => void
   setCanvasSelectedNodeIds: (ids: string[]) => void
@@ -18,6 +28,8 @@ export interface CanvasSlice {
   moveCanvasNode: (id: string, position: { x: number; y: number }) => void
   bringCanvasNodeToFront: (id: string) => void
   importTasksToCanvas: (taskIds: string[]) => void
+  sendImageToCanvas: (item: Omit<CanvasPendingImport, 'id'>) => void
+  consumePendingCanvasImports: () => CanvasPendingImport[]
   clearCanvas: () => void
 }
 
@@ -27,6 +39,7 @@ export const createCanvasSlice: StateCreator<AppState, [], [], CanvasSlice> = (s
   canvasSelectedNodeIds: [],
   canvasShowGrid: true,
   canvasProjectName: '未命名画布',
+  pendingCanvasImports: [],
   
   setCanvasTransform: (transform: CanvasTransform) => set({ canvasTransform: transform }),
   setCanvasShowGrid: (show: boolean) => set({ canvasShowGrid: show }),
@@ -77,7 +90,26 @@ export const createCanvasSlice: StateCreator<AppState, [], [], CanvasSlice> = (s
     
     return { canvasNodes: [...s.canvasNodes, ...newNodes] }
   }),
-  
+
+  sendImageToCanvas: (item) => {
+    set((s) => ({
+      pendingCanvasImports: [
+        ...s.pendingCanvasImports,
+        { ...item, id: createLocalId('canvas-import') },
+      ],
+    }))
+    const state = get()
+    if (typeof state.setAppMode === 'function') {
+      state.setAppMode('canvas')
+    }
+  },
+
+  consumePendingCanvasImports: () => {
+    const items = get().pendingCanvasImports
+    if (items.length) set({ pendingCanvasImports: [] })
+    return items
+  },
+
   clearCanvas: () => set({
     canvasNodes: [],
     canvasSelectedNodeIds: [],

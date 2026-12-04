@@ -17,6 +17,7 @@ const state = vi.hoisted(() => ({
   setConfirmDialog: vi.fn(),
   showToast: vi.fn(),
   openFavoritePicker: vi.fn(),
+  sendImageToCanvas: vi.fn(),
 }))
 
 vi.mock('../store', () => ({

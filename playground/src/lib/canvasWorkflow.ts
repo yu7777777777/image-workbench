@@ -65,6 +65,91 @@ export function findNonOverlappingCanvasPosition(
   return { x: base.x + stepX, y: base.y + stepY }
 }
 
+/**
+ * 基于真实宽高包围盒为新建节点 / 待生成占位卡片查找不重叠的放置坐标。
+ * 忽略已折叠分组中的节点；通过多圈步进检测保证与已有节点至少留出 `gap` 间距。
+ */
+export function findFreeCanvasRect(
+  base: { x: number; y: number },
+  size: { width: number; height: number },
+  nodes: Pick<CanvasNode, 'position' | 'width' | 'height' | 'groupCollapsed'>[],
+  gap = 28,
+): { x: number; y: number } {
+  const visible = nodes.filter((node) => !node.groupCollapsed)
+  const overlaps = (candidate: { x: number; y: number }) =>
+    visible.some((node) => {
+      const aLeft = candidate.x - gap
+      const aTop = candidate.y - gap
+      const aRight = candidate.x + size.width + gap
+      const aBottom = candidate.y + size.height + gap
+      const bLeft = node.position.x
+      const bTop = node.position.y
+      const bRight = node.position.x + node.width
+      const bBottom = node.position.y + node.height
+      return aLeft < bRight && aRight > bLeft && aTop < bBottom && aBottom > bTop
+    })
+
+  if (!overlaps(base)) return base
+
+  const stepX = Math.max(220, size.width + gap)
+  const stepY = Math.max(180, size.height + gap)
+  for (let ring = 1; ring <= 6; ring += 1) {
+    for (let dy = -ring; dy <= ring; dy += 1) {
+      for (let dx = -ring; dx <= ring; dx += 1) {
+        if (Math.abs(dx) !== ring && Math.abs(dy) !== ring) continue
+        const candidate = {
+          x: Math.round(base.x + dx * stepX),
+          y: Math.round(base.y + dy * stepY),
+        }
+        if (!overlaps(candidate)) return candidate
+      }
+    }
+  }
+  return { x: base.x + stepX, y: base.y + Math.round(stepY / 2) }
+}
+
+/**
+ * 合并画布工作流的固定参考节点列表：
+ * - 过滤已删除、已折叠或旧版 `generation` 节点；
+ * - 若当前还没有显式固定列表，则先纳入有效 `currentSelected`，再按顺序追加 `additions`；
+ * - 全程去重并保持先后顺序（决定 @图1、@图2 编号）。
+ */
+export function mergeCanvasRefIds(
+  existingPinned: string[],
+  currentSelected: string[],
+  additions: string[],
+  nodes: CanvasNode[],
+  tasks: TaskRecord[] = [],
+): string[] {
+  const validNodeIds = new Set(
+    nodes
+      .filter((node) => {
+        if (node.type === 'generation' || node.groupCollapsed) return false
+        if (node.type === 'task' && !node.imageId) {
+          const task = node.taskId ? tasks.find((item) => item.id === node.taskId) : undefined
+          if (task?.status === 'running') return false
+        }
+        return true
+      })
+      .map((node) => node.id),
+  )
+  const result: string[] = []
+  const seen = new Set<string>()
+  const pushValid = (id: string) => {
+    if (!validNodeIds.has(id) || seen.has(id)) return
+    seen.add(id)
+    result.push(id)
+  }
+
+  if (existingPinned.length === 0) {
+    for (const id of currentSelected) pushValid(id)
+  } else {
+    for (const id of existingPinned) pushValid(id)
+  }
+  for (const id of additions) pushValid(id)
+  return result
+}
+
 export function getCanvasGroupMembers(nodes: CanvasNode[], groupId: string): CanvasNode[] {
   return nodes.filter((item) => item.groupId === groupId)
 }
@@ -92,6 +177,17 @@ export const CANVAS_ASSET_ROLE_LABELS: Record<CanvasAssetRole, string> = {
   style: '风格参考',
   lighting: '光线参考',
   composition: '构图参考',
+}
+
+/** 底部创作框参考缩略图上的紧凑角色标签。 */
+export const CANVAS_ASSET_ROLE_SHORT_LABELS: Record<CanvasAssetRole, string> = {
+  other: '参考',
+  product: '主体',
+  model: '模特',
+  scene: '场景',
+  style: '风格',
+  lighting: '光线',
+  composition: '构图',
 }
 
 export interface CanvasPromptImageRef {
@@ -325,4 +421,248 @@ function normalizeCanvasParams(value: unknown): CanvasNode['params'] {
     ...(['png', 'jpeg', 'webp'].includes(String(raw.output_format)) ? { output_format: raw.output_format as NonNullable<CanvasNode['params']>['output_format'] } : {}),
     ...(typeof raw.n === 'number' && Number.isFinite(raw.n) ? { n: Math.max(1, Math.min(10, Math.floor(raw.n))) } : {}),
   }
+}
+
+export interface SmartComposerImageRef {
+  node: CanvasNode
+  imageId: string
+  assetId: string
+  index: number
+}
+
+export interface SmartComposerSelection {
+  imageNodes: SmartComposerImageRef[]
+  textNodes: CanvasNode[]
+  pendingNodes: CanvasNode[]
+}
+
+/**
+ * 解析悬浮 Composer 当前选中的参考素材与提示词便签。
+ * 按选中顺序去重编号为 @图1、@图2…，跳过正在生成中或显式关闭参与的节点。
+ */
+export function resolveSmartComposerSelection(
+  selectedIds: string[],
+  nodes: CanvasNode[],
+  tasks: TaskRecord[],
+): SmartComposerSelection {
+  const imageNodes: SmartComposerImageRef[] = []
+  const textNodes: CanvasNode[] = []
+  const pendingNodes: CanvasNode[] = []
+  const seenNodeIds = new Set<string>()
+  const seenAssetIds = new Set<string>()
+
+  for (const id of selectedIds) {
+    if (seenNodeIds.has(id)) continue
+    seenNodeIds.add(id)
+    const node = nodes.find((item) => item.id === id)
+    if (!node) continue
+    if (node.type === 'text') {
+      textNodes.push(node)
+      continue
+    }
+    if (node.type !== 'image' && node.type !== 'task') continue
+    if (node.assetEnabled === false) continue
+    const task = node.taskId ? tasks.find((item) => item.id === node.taskId) : undefined
+    if (task?.status === 'running') {
+      pendingNodes.push(node)
+      continue
+    }
+    const imageId = getCanvasImageId(node, tasks)
+    if (!imageId && !node.imageUrl) continue
+    const assetId = imageId || node.id
+    if (seenAssetIds.has(assetId)) continue
+    seenAssetIds.add(assetId)
+    imageNodes.push({ node, imageId: imageId || '', assetId, index: imageNodes.length })
+  }
+
+  return { imageNodes, textNodes, pendingNodes }
+}
+
+/**
+ * 为悬浮 Composer 组装生图 / 编辑任务输入：
+ * - 自动把选中的图片节点映射为 inputImages 与 @图N 引用；
+ * - 合并选中提示词便签与 Composer 文本；
+ * - 透传各图片节点的遮罩与评论锚点，并按实际提交顺序重映射 image_index。
+ */
+export async function buildSmartCanvasInput(options: {
+  prompt: string
+  selectedIds: string[]
+  nodes: CanvasNode[]
+  tasks: TaskRecord[]
+}): Promise<{
+  prompt: string
+  inputImages: InputImage[]
+  comments?: ImageAnchorComment[]
+  maskDataUrl?: string
+  maskTargetImageId?: string
+}> {
+  const { prompt, selectedIds, nodes, tasks } = options
+  const selection = resolveSmartComposerSelection(selectedIds, nodes, tasks)
+  if (selection.pendingNodes.length > 0) {
+    throw new Error('选中的参考图仍在生成，请完成后再执行。')
+  }
+  if (selection.imageNodes.length > 16) {
+    throw new Error('参考图片最多 16 张，请减少选择。')
+  }
+
+  const inputImages: InputImage[] = []
+  const assetRoles: Record<string, CanvasAssetRole> = {}
+  let maskDataUrl: string | undefined
+  let maskTargetImageId: string | undefined
+
+  for (const ref of selection.imageNodes) {
+    const dataUrl = ref.imageId ? await ensureImageCached(ref.imageId) : ref.node.imageUrl
+    if (!dataUrl) throw new Error('参考图片尚未生成或已丢失，请重新导入。')
+    inputImages.push({ id: ref.assetId, dataUrl })
+    assetRoles[ref.assetId] = ref.node.assetRole || 'other'
+    if (!maskDataUrl && ref.node.maskImageId) {
+      maskDataUrl = await ensureImageCached(ref.node.maskImageId)
+      if (maskDataUrl) maskTargetImageId = ref.node.maskTargetImageId || ref.assetId
+    }
+  }
+
+  const comments: ImageAnchorComment[] = []
+  for (const [imageIndex, ref] of selection.imageNodes.entries()) {
+    if (!ref.node.comments?.length) continue
+    for (const comment of ref.node.comments) {
+      if (comments.length >= MAX_CANVAS_ANCHOR_COMMENTS) break
+      comments.push({ ...comment, image_index: imageIndex })
+    }
+    if (comments.length >= MAX_CANVAS_ANCHOR_COMMENTS) break
+  }
+
+  const textPrompts = selection.textNodes
+    .map((item) => (item.prompt ?? item.label ?? '').trim())
+    .filter(Boolean)
+  const ownPrompt = prompt.trim()
+  const rawPrompts = [...textPrompts, ...(ownPrompt ? [ownPrompt] : [])]
+  if (!rawPrompts.length && !comments.length && !maskDataUrl) {
+    throw new Error('请填写生成提示词，或选中带有标注/遮罩的图片。')
+  }
+
+  const imageRefs: CanvasPromptImageRef[] = inputImages.map((image, index) => ({
+    index,
+    assetId: image.id,
+    role: assetRoles[image.id] || 'other',
+  }))
+  const hasRoleHint = imageRefs.some((ref) => ref.role !== 'other')
+  const cited = new Set<number>()
+  const expandedPrompts = rawPrompts.map((item) =>
+    item.replace(/@?\s*[图圖](?:片)?\s*(\d{1,2})/g, (match, digits: string) => {
+      const index = Number(digits) - 1
+      const ref = imageRefs[index]
+      if (!ref) return match
+      cited.add(index)
+      return ref.role !== 'other' ? `图${index + 1}（${CANVAS_ASSET_ROLE_LABELS[ref.role]}）` : `图${index + 1}`
+    }),
+  )
+  let mergedPrompt = [...new Set(expandedPrompts)].join('\n\n')
+  if (imageRefs.length > 1 || hasRoleHint) {
+    const uncited = imageRefs.filter((ref) => !cited.has(ref.index))
+    if (uncited.length > 0 && mergedPrompt) {
+      const legend = uncited.map((ref) => `图${ref.index + 1}${ref.role !== 'other' ? `：${CANVAS_ASSET_ROLE_LABELS[ref.role]}` : ''}`).join('；')
+      mergedPrompt = `${mergedPrompt}\n\n参考图对应关系：${legend}。`
+    }
+  }
+  const guard = hasRoleHint ? '请严格保留产品原素材的外观与结构，模特和场景仅作为构图、姿态与氛围参考。\n\n' : ''
+  return {
+    prompt: `${guard}${mergedPrompt}`,
+    inputImages,
+    ...(comments.length ? { comments } : {}),
+    ...(maskDataUrl ? { maskDataUrl, maskTargetImageId } : {}),
+  }
+}
+
+export interface SmartCompareSource {
+  id: string
+  label: string
+  imageId: string
+}
+
+/**
+ * 解析衍生图片节点的来源图列表，用于左右滑块对比原图与生成结果。
+ * 兼容直接 sourceNodeIds/parentNodeId、旧版 generation 节点以及 task.inputImageIds。
+ */
+export function getSmartCompareSources(
+  node: CanvasNode,
+  nodes: CanvasNode[],
+  tasks: TaskRecord[],
+): SmartCompareSource[] {
+  const ownImageId = getCanvasImageId(node, tasks)
+  const sources: SmartCompareSource[] = []
+  const seenImageIds = new Set<string>(ownImageId ? [ownImageId] : [])
+
+  const pushNodeSource = (source: CanvasNode | undefined) => {
+    if (!source || source.id === node.id) return
+    if (source.type === 'generation') {
+      for (const sid of source.sourceNodeIds ?? []) {
+        for (const resolvedId of resolveCanvasSourceIds(nodes, sid)) {
+          pushNodeSource(nodes.find((item) => item.id === resolvedId))
+        }
+      }
+      return
+    }
+    if (source.type === 'text') return
+    const imageId = getCanvasImageId(source, tasks)
+    if (!imageId || seenImageIds.has(imageId)) return
+    seenImageIds.add(imageId)
+    sources.push({
+      id: source.id,
+      label: source.label || `原图 ${sources.length + 1}`,
+      imageId,
+    })
+  }
+
+  for (const sid of node.sourceNodeIds ?? []) {
+    for (const resolvedId of resolveCanvasSourceIds(nodes, sid)) {
+      pushNodeSource(nodes.find((item) => item.id === resolvedId))
+    }
+  }
+  if (node.parentNodeId) {
+    pushNodeSource(nodes.find((item) => item.id === node.parentNodeId))
+  }
+  if (node.taskId) {
+    const task = tasks.find((item) => item.id === node.taskId)
+    for (const imageId of task?.inputImageIds ?? []) {
+      if (!imageId || seenImageIds.has(imageId)) continue
+      seenImageIds.add(imageId)
+      sources.push({
+        id: `task-input-${imageId}`,
+        label: `原图 ${sources.length + 1}`,
+        imageId,
+      })
+    }
+  }
+  return sources
+}
+
+/** 根据图片固有像素尺寸计算无卡片壳、贴合自然比例的画布节点尺寸。 */
+export function computeAspectFittedNodeSize(
+  naturalWidth?: number,
+  naturalHeight?: number,
+  maxEdge = 320,
+  minEdge = 150,
+): { width: number; height: number } {
+  if (!naturalWidth || !naturalHeight || !Number.isFinite(naturalWidth) || !Number.isFinite(naturalHeight) || naturalWidth <= 0 || naturalHeight <= 0) {
+    return { width: 280, height: 280 }
+  }
+  const ratio = naturalWidth / naturalHeight
+  if (ratio >= 1) {
+    return {
+      width: maxEdge,
+      height: Math.max(minEdge, Math.round(maxEdge / ratio)),
+    }
+  }
+  return {
+    width: Math.max(minEdge, Math.round(maxEdge * ratio)),
+    height: maxEdge,
+  }
+}
+
+/** 根据尺寸字符串（如 1024x1536）预估生成中占位节点的比例尺寸。 */
+export function computeSizeFromRatioParam(sizeParam?: string, maxEdge = 280): { width: number; height: number } {
+  if (!sizeParam || sizeParam === 'auto') return { width: maxEdge, height: maxEdge }
+  const match = /^(\d+)\s*[x×]\s*(\d+)$/i.exec(sizeParam.trim())
+  if (!match) return { width: maxEdge, height: maxEdge }
+  return computeAspectFittedNodeSize(Number(match[1]), Number(match[2]), maxEdge, 140)
 }

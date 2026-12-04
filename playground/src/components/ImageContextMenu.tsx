@@ -260,11 +260,18 @@ export default function ImageContextMenu() {
         <button
           onClick={(e) => {
             e.stopPropagation()
+            const targetImageId = menuInfo.imageId
             setMenuInfo(null)
-            useStore.getState().setAppMode('canvas')
-            if (task?.id) {
-              // @ts-ignore
-              useStore.getState().importTasksToCanvas([task.id])
+            if (targetImageId) {
+              const matchedIndex = task?.outputImages?.indexOf(targetImageId)
+              useStore.getState().sendImageToCanvas({
+                imageId: targetImageId,
+                taskId: task?.id,
+                outputIndex: matchedIndex !== undefined && matchedIndex >= 0 ? matchedIndex : undefined,
+                label: task?.prompt?.slice(0, 24) || '工作台图片',
+              })
+            } else {
+              useStore.getState().setAppMode('canvas')
             }
           }}
           className="w-full px-4 py-2 text-left text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700/50 flex items-center gap-2 transition-colors"
