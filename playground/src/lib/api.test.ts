@@ -3,9 +3,19 @@ import { DEFAULT_PARAMS } from '../types'
 import { createDefaultOpenAIProfile, DEFAULT_IMAGES_MODEL, DEFAULT_SETTINGS, normalizeSettings } from './apiProfiles'
 import { normalizePersistedState } from './persistedState'
 import { callImageApi } from './api'
-import { maybeAppendStreamingHint } from './imageApiShared'
+import { formatImageErrorMessage, getApiErrorMessage, maybeAppendStreamingHint } from './imageApiShared'
+import { callOpenAICompatibleImageApi } from './openaiCompatibleImageApi'
+import { POOL_PROFILE_ID } from './poolProfileIds'
 
 describe('API error hints', () => {
+  it('summarizes gateway HTML and preserves JSON error reasons', async () => {
+    const html = '<!DOCTYPE html>\n<html><head><title>Gateway Timeout</title></head></html>'
+    expect(await getApiErrorMessage(new Response(html, { status: 504 }))).toBe('生图服务响应超时（HTTP 504），暂时无法确认本次生成结果。')
+    expect(formatImageErrorMessage(html)).toBe('生图服务返回了异常页面，暂时无法确认本次生成结果。')
+    expect(await getApiErrorMessage(new Response(JSON.stringify({ error: { message: '内容相似性限制' } }), { status: 400 }))).toBe('内容相似性限制')
+    expect(await getApiErrorMessage(new Response(JSON.stringify({ detail: { error: '请求失败' } }), { status: 400 }))).toBe('请求失败')
+  })
+
   it.each([false, true])('uses the transparent background hint when streaming is %s', (streamImages) => {
     const message = 'Transparent background is not supported for this model.'
 
@@ -20,6 +30,36 @@ describe('callImageApi', () => {
     vi.restoreAllMocks()
     vi.unstubAllEnvs()
     vi.useRealTimers()
+  })
+
+  it('preserves a terminal policy error sent after pool keepalives', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(
+      ': stream-open\n\n: keep-alive\n\ndata: {"error":{"message":"内容相似性限制"}}\n\ndata: [DONE]\n\n',
+      { headers: { 'Content-Type': 'text/event-stream' } },
+    ))
+    const profile = createDefaultOpenAIProfile({ id: POOL_PROFILE_ID, apiKey: 'test-key' })
+
+    await expect(callOpenAICompatibleImageApi({
+      settings: DEFAULT_SETTINGS, prompt: 'test', params: { ...DEFAULT_PARAMS }, inputImageDataUrls: [],
+    }, profile)).rejects.toThrow('内容相似性限制')
+    const headers = new Headers(fetchMock.mock.calls[0][1]?.headers)
+    expect(headers.get('Accept')).toBe('text/event-stream')
+  })
+
+  it('preserves a batch result and failed slots over pool keepalives', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(
+      ': keep-alive\n\ndata: {"data":[{"b64_json":"aW1hZ2U="}],"failed_requests":[{"index":2,"message":"单张生成失败"}]}\n\ndata: [DONE]\n\n',
+      { headers: { 'Content-Type': 'text/event-stream' } },
+    ))
+    const profile = createDefaultOpenAIProfile({ id: POOL_PROFILE_ID, apiKey: 'test-key' })
+
+    const result = await callOpenAICompatibleImageApi({
+      settings: DEFAULT_SETTINGS, prompt: 'test', params: { ...DEFAULT_PARAMS, n: 2 }, inputImageDataUrls: [],
+    }, profile)
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toMatchObject({ n: 2 })
+    expect(result.images).toEqual(['data:image/png;base64,aW1hZ2U='])
+    expect(result.failedRequests).toEqual([{ requestIndex: 1, error: '单张生成失败' }])
   })
 
   it.each(['images', 'responses'] as const)('aborts an open %s stream after response headers', async (apiMode) => {
