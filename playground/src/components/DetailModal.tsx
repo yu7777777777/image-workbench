@@ -32,6 +32,7 @@ export default function DetailModal() {
   const setConfirmDialog = useStore((s) => s.setConfirmDialog)
   const showToast = useStore((s) => s.showToast)
   const openFavoritePicker = useStore((s) => s.openFavoritePicker)
+  const sendImageToCanvas = useStore((s) => s.sendImageToCanvas)
   const settings = useStore((s) => s.settings)
   const dismissedCodexCliPrompts = useStore((s) => s.dismissedCodexCliPrompts)
   const streamPreviewSrc = useStore((s) => detailTaskId ? s.streamPreviews[detailTaskId] || '' : '')
@@ -1180,6 +1181,26 @@ export default function DetailModal() {
             >
               <EditIcon className="w-4 h-4 flex-shrink-0" />
               编辑输出
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (!currentOutputImageId) return
+                sendImageToCanvas({
+                  imageId: currentOutputImageId,
+                  taskId: task.id,
+                  outputIndex: imageIndex,
+                  label: task.prompt?.slice(0, 24) || '画廊图片',
+                })
+                setDetailTaskId(null)
+              }}
+              disabled={!currentOutputImageId}
+              className="col-span-2 sm:flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-100 dark:bg-white/[0.06] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-200 dark:hover:bg-white/[0.12] disabled:opacity-40 disabled:cursor-not-allowed transition text-sm font-medium whitespace-nowrap"
+            >
+              <svg className="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 5a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1H5a1 1 0 01-1-1V5zm10 0a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1h-4a1 1 0 01-1-1V5zM4 15a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1H5a1 1 0 01-1-1v-4zm10 2h6m-3-3v6" />
+              </svg>
+              发送到画布
             </button>
             <button
               onClick={handleDelete}

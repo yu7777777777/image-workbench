@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { create, type StateCreator } from 'zustand'
 import { createCanvasSlice, type CanvasSlice } from './canvasSlice'
 import type { CanvasNode } from '../types'
@@ -256,5 +256,28 @@ describe('Canvas Slice', () => {
     expect(store.getState().canvasSelectedNodeIds).toEqual([])
     store.getState().setCanvasSelectedNodeIds(['a', 'b'])
     expect(store.getState().canvasSelectedNodeIds).toEqual(['a', 'b'])
+  })
+
+  it('queues pending imports when sending images to canvas and consumes them atomically', () => {
+    const setAppMode = vi.fn()
+    const withMode = create<CanvasSlice & { setAppMode?: (mode: string) => void }>()((set, get, api) => ({
+      ...(createCanvasSlice as unknown as StateCreator<CanvasSlice>)(set, get, api),
+      setAppMode,
+    }))
+
+    withMode.getState().sendImageToCanvas({ imageId: 'img-1', taskId: 'task-1', outputIndex: 0, label: '测试图' })
+    expect(setAppMode).toHaveBeenCalledWith('canvas')
+    expect(withMode.getState().pendingCanvasImports).toHaveLength(1)
+    expect(withMode.getState().pendingCanvasImports[0]).toMatchObject({
+      imageId: 'img-1',
+      taskId: 'task-1',
+      outputIndex: 0,
+      label: '测试图',
+    })
+
+    const consumed = withMode.getState().consumePendingCanvasImports()
+    expect(consumed).toHaveLength(1)
+    expect(withMode.getState().pendingCanvasImports).toEqual([])
+    expect(withMode.getState().consumePendingCanvasImports()).toEqual([])
   })
 })

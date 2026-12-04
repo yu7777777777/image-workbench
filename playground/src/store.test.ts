@@ -4743,8 +4743,8 @@ describe('agent built-in image tool failure', () => {
     await submitAgentMessage()
     await vi.waitFor(() => expect(callAgentResponsesApi).toHaveBeenCalledTimes(1))
 
-    // 2K/4K 档位已移除：2048x2048 会被收敛到上游原生的 1K 方形上限 1248x1248
-    expect(vi.mocked(callAgentResponsesApi).mock.calls[0][0].params.size).toBe('1248x1248')
+    // 2K/4K 档位已移除：2048x2048 会被收敛到上游原生的 1K 方形上限 1254x1254
+    expect(vi.mocked(callAgentResponsesApi).mock.calls[0][0].params.size).toBe('1254x1254')
   })
 
   it('does not apply Codex text-profile limits to a non-Codex image profile', async () => {

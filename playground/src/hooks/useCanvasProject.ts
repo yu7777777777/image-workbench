@@ -32,23 +32,30 @@ export function useCanvasProject() {
     return values
   }, [])
 
-  const save = useCallback(async (id = activeId.current) => {
+  const save = useCallback(async (id = activeId.current, silent = false) => {
     const state = useStore.getState()
+    const sanitizedNodes = state.canvasNodes.map((node) => {
+      const { imageUrl, ...rest } = node
+      return structuredClone({
+        ...rest,
+        ...(node.imageId || !imageUrl ? {} : { imageUrl }),
+      })
+    })
     const project: CanvasProject = {
       id,
       name: state.canvasProjectName.trim() || DEFAULT_PROJECT_NAME,
-      nodes: structuredClone(state.canvasNodes),
+      nodes: sanitizedNodes,
       viewTransform: { ...state.canvasTransform },
       createdAt: id === activeId.current ? createdAt.current : Date.now(),
       updatedAt: Date.now(),
     }
-    setStatus('保存中…')
+    if (!silent) setStatus('保存中…')
     const pending = saveQueue.current.catch(() => {}).then(() => putCanvasProject(project))
     saveQueue.current = pending
     await pending
     if (id === activeId.current) {
       createdAt.current = project.createdAt
-      setStatus('已保存')
+      if (!silent) setStatus('已保存')
       setProjects((current) => [project, ...current.filter((item) => item.id !== id)].sort((a, b) => b.updatedAt - a.updatedAt))
     }
   }, [])
@@ -190,7 +197,28 @@ export function useCanvasProject() {
       })
     }, 800)
     return () => window.clearTimeout(timer)
-  }, [loaded, nodes, transform, name, save])
+  }, [loaded, nodes, name, save])
+
+  const prevTransformRef = useRef<{ projectId: string; transform: typeof transform } | null>(null)
+  useEffect(() => {
+    if (!loaded) return
+    const projectId = activeId.current
+    const prev = prevTransformRef.current
+    prevTransformRef.current = { projectId, transform }
+    if (
+      !prev ||
+      prev.projectId !== projectId ||
+      (prev.transform.x === transform.x && prev.transform.y === transform.y && prev.transform.scale === transform.scale)
+    ) {
+      return
+    }
+    const epoch = projectEpoch.current
+    const timer = window.setTimeout(() => {
+      if (transitioning.current || epoch !== projectEpoch.current || projectId !== activeId.current) return
+      void save(projectId, true).catch(() => {})
+    }, 1200)
+    return () => window.clearTimeout(timer)
+  }, [loaded, transform, save])
 
   useEffect(() => {
     if (!loaded) return

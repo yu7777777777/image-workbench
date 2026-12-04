@@ -73,7 +73,8 @@ export function zoomByDelta(
   screenPoint: Point,
   delta: number
 ): CanvasTransform {
-  const zoomFactor = Math.exp(-delta * 0.002)
+  const clamped = Math.max(-120, Math.min(120, delta))
+  const zoomFactor = Math.exp(-clamped * 0.0011)
   return zoomAtScreenPoint(transform, screenPoint, transform.scale * zoomFactor)
 }
 

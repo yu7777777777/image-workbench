@@ -25,22 +25,31 @@ export function CanvasMiniMap({ nodes, transform, onNavigate }: CanvasMiniMapPro
     return () => observer.disconnect()
   }, [])
 
-  const bounds = useMemo(() => {
-    if (!nodes.length) return { x: -200, y: -140, width: 400, height: 280 }
-    const x = Math.min(...nodes.map((node) => node.position.x))
-    const y = Math.min(...nodes.map((node) => node.position.y))
-    const right = Math.max(...nodes.map((node) => node.position.x + node.width))
-    const bottom = Math.max(...nodes.map((node) => node.position.y + node.height))
-    return { x: x - 120, y: y - 100, width: Math.max(400, right - x + 240), height: Math.max(280, bottom - y + 200) }
-  }, [nodes])
-  const scale = Math.min((WIDTH - PAD * 2) / bounds.width, (HEIGHT - PAD * 2) / bounds.height)
-  const point = (x: number, y: number) => ({ x: PAD + (x - bounds.x) * scale, y: PAD + (y - bounds.y) * scale })
   const visible = {
     x: -transform.x / transform.scale,
     y: -transform.y / transform.scale,
     width: viewportSize.width / transform.scale,
     height: viewportSize.height / transform.scale,
   }
+  const bounds = useMemo(() => {
+    if (!nodes.length) {
+      const marginX = Math.max(200, visible.width * 0.35)
+      const marginY = Math.max(140, visible.height * 0.35)
+      return {
+        x: visible.x - marginX,
+        y: visible.y - marginY,
+        width: visible.width + marginX * 2,
+        height: visible.height + marginY * 2,
+      }
+    }
+    const x = Math.min(...nodes.map((node) => node.position.x))
+    const y = Math.min(...nodes.map((node) => node.position.y))
+    const right = Math.max(...nodes.map((node) => node.position.x + node.width))
+    const bottom = Math.max(...nodes.map((node) => node.position.y + node.height))
+    return { x: x - 120, y: y - 100, width: Math.max(400, right - x + 240), height: Math.max(280, bottom - y + 200) }
+  }, [nodes, visible.x, visible.y, visible.width, visible.height])
+  const scale = Math.min((WIDTH - PAD * 2) / bounds.width, (HEIGHT - PAD * 2) / bounds.height)
+  const point = (x: number, y: number) => ({ x: PAD + (x - bounds.x) * scale, y: PAD + (y - bounds.y) * scale })
   const visibleTopLeft = point(visible.x, visible.y)
   const visibleBottomRight = point(visible.x + visible.width, visible.y + visible.height)
 

@@ -12,6 +12,25 @@ const MAX_1K_PIXELS = 1_572_864
 export type SizeTier = '1K'
 type PresetRatio = '1:1' | '3:2' | '2:3' | '16:9' | '9:16' | '4:3' | '3:4' | '21:9'
 
+/**
+ * 常用比例优先使用上游原生像素基准，避免按 16 倍数规整破坏原生分辨率。
+ */
+const COMMON_SIZE_PRESETS: Record<SizeTier, Record<PresetRatio, string>> = {
+  '1K': {
+    // 1K 档即上游原生输出：方形固定 1254×1254，其余比例由上游按总像素预算适配。
+    '1:1': '1254x1254',
+    '3:2': '1536x1024',
+    '2:3': '1024x1536',
+    '16:9': '1672x940',
+    '9:16': '940x1672',
+    '4:3': '1448x1086',
+    '3:4': '1086x1448',
+    '21:9': '1672x716',
+  },
+}
+
+const NATIVE_PRESET_SIZES = new Set<string>(Object.values(COMMON_SIZE_PRESETS['1K']))
+
 function roundToMultiple(value: number, multiple: number) {
   return Math.max(multiple, Math.round(value / multiple) * multiple)
 }
@@ -66,6 +85,9 @@ export function normalizeImageSize(size: string) {
   const match = trimmed.match(SIZE_PATTERN)
   if (!match) return trimmed
 
+  const canonical = `${Number(match[1])}x${Number(match[2])}`
+  if (NATIVE_PRESET_SIZES.has(canonical)) return canonical
+
   const { width, height } = normalizeDimensions(Number(match[1]), Number(match[2]))
   return `${width}x${height}`
 }
@@ -77,6 +99,9 @@ export function normalizeCodexCliImageSize(size: string) {
 
   const originalWidth = Number(match[1])
   const originalHeight = Number(match[2])
+  const canonical = `${originalWidth}x${originalHeight}`
+  if (NATIVE_PRESET_SIZES.has(canonical)) return canonical
+
   const normalized = normalizeDimensions(originalWidth, originalHeight)
   if (normalized.width * normalized.height > MAX_1K_PIXELS) {
     return calculateImageSize('1K', `${normalized.width}:${normalized.height}`) ?? `${normalized.width}x${normalized.height}`
@@ -192,25 +217,6 @@ export function formatImageRatio(width: number, height: number) {
  */
 const TIER_PIXEL_BUDGET: Record<SizeTier, number> = {
   '1K': MAX_1K_PIXELS, // 约 1254 × 1254，上游原生像素预算
-}
-
-/**
- * 常用比例优先使用官方示例或通用显示标准，避免按像素预算计算出不常见尺寸。
- * 其中 21:9 的常见显示器尺寸会按 16 倍数约束做轻微规整。
- */
-const COMMON_SIZE_PRESETS: Record<SizeTier, Record<PresetRatio, string>> = {
-  '1K': {
-    // 1K 档即上游原生输出：方形固定 1254×1254，其余比例由上游按总像素预算适配。
-    '1:1': '1254x1254',
-    '3:2': '1536x1024',
-    '2:3': '1024x1536',
-    '16:9': '1672x940',
-    '9:16': '940x1672',
-    '4:3': '1448x1086',
-    '3:4': '1086x1448',
-    '21:9': '1672x716',
-  },
-
 }
 
 function getPresetRatioKey(ratioWidth: number, ratioHeight: number): PresetRatio | null {

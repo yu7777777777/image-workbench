@@ -84,6 +84,10 @@ function getCachedThumbnail(id: string) {
   return undefined
 }
 
+export function getCachedThumbnailUrl(id: string): string | undefined {
+  return getCachedThumbnail(id)?.dataUrl
+}
+
 export function cacheThumbnail(id: string, thumbnail: ImageThumbnail) {
   if (hasImageDimensions(thumbnail)) {
     cacheImageDimensions(id, thumbnail.width, thumbnail.height)

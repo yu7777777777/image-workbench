@@ -5,6 +5,7 @@ import {
   getDerivedParamsFromSize,
   getResolutionTierLabel,
   normalizeCodexCliImageSize,
+  normalizeImageSize,
   prependCodexCliSizePrompt,
   stripInjectedCodexCliSizePrompt,
 } from './size'
@@ -20,6 +21,21 @@ describe('calculateImageSize', () => {
     expect(calculateImageSize('1K', '2:3')).toBe('1024x1536')
     expect(calculateImageSize('1K', '16:9')).toBe('1672x940')
     expect(calculateImageSize('1K', '9:16')).toBe('940x1672')
+    expect(calculateImageSize('1K', '4:3')).toBe('1448x1086')
+    expect(calculateImageSize('1K', '3:4')).toBe('1086x1448')
+    expect(calculateImageSize('1K', '21:9')).toBe('1920x816')
+  })
+
+  it('preserves all native 1K preset sizes without 16-multiple rounding while still normalizing custom sizes', () => {
+    const presetRatios = ['1:1', '3:2', '2:3', '16:9', '9:16', '4:3', '3:4', '21:9'] as const
+    for (const ratio of presetRatios) {
+      const preset = calculateImageSize('1K', ratio)!
+      expect(normalizeImageSize(preset)).toBe(preset)
+      expect(normalizeCodexCliImageSize(preset)).toBe(preset)
+    }
+    expect(normalizeImageSize('1672x716')).toBe('1672x716')
+    expect(normalizeCodexCliImageSize('1672x716')).toBe('1672x716')
+    expect(normalizeImageSize('1250x1250')).toBe('1248x1248')
   })
 
   it('falls back to budget-based sizing for custom ratios', () => {

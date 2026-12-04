@@ -51,6 +51,12 @@ export interface ImageAnnotatorModalProps {
   applyLabel?: string
   /** 弹窗标题 */
   title?: string
+  /** 初始编辑模式（默认 crop） */
+  initialMode?: ImageAnnotatorMode
+  /** 初始画笔用途（默认 markup） */
+  initialBrushUsage?: ImageAnnotatorBrushUsage
+  /** 初始评论锚点 */
+  initialComments?: ImageAnchorComment[]
 }
 
 const APPLY_LABEL_FALLBACK = '应用'
@@ -87,20 +93,33 @@ const COMMENT_FORM_MARGIN = 8
 const COMMENT_FORM_WIDTH = 256
 const COMMENT_FORM_MIN_HEIGHT = 168
 
-export function ImageAnnotatorModal({ imageId, onClose, onApply, applyLabel, title }: ImageAnnotatorModalProps) {
+export function ImageAnnotatorModal({
+  imageId,
+  onClose,
+  onApply,
+  applyLabel,
+  title,
+  initialMode,
+  initialBrushUsage,
+  initialComments,
+}: ImageAnnotatorModalProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const imageRef = useRef<HTMLImageElement | null>(null)
   const startRef = useRef<ImageAnnotatorPoint | null>(null)
-  const [mode, setMode] = useState<ImageAnnotatorMode>('crop')
+  const [mode, setMode] = useState<ImageAnnotatorMode>(() =>
+    initialMode === 'mask' ? 'brush' : (initialMode ?? 'crop'),
+  )
   /** 画笔「用途」：标注（默认）/ 遮罩；遮罩等同于原 mask 模式，只是入口合并 */
-  const [brushUsage, setBrushUsage] = useState<ImageAnnotatorBrushUsage>('markup')
+  const [brushUsage, setBrushUsage] = useState<ImageAnnotatorBrushUsage>(() =>
+    initialMode === 'mask' ? 'mask' : (initialBrushUsage ?? 'markup'),
+  )
   /**
    * 评论锚点。text 为空即「占位锚点」：单击画布立刻出现编号圆圈，用户后续点它即可补文字。
    * 不再用单独的「草稿锚点」状态，避免单击后必须提交才看得见。
    */
   /** 评论输入框 DOM 引用：定位需要量它的真实宽高，才能做翻转与贴边收敛 */
   const commentFormRef = useRef<HTMLFormElement>(null)
-  const [comments, setComments] = useState<ImageAnnotatorComment[]>([])
+  const [comments, setComments] = useState<ImageAnnotatorComment[]>(() => initialComments ?? [])
   const [draftComment, setDraftComment] = useState<ImageAnnotatorDraft | null>(null)
   const [activeCommentIndex, setActiveCommentIndex] = useState<number | null>(null)
   const [crop, setCrop] = useState({ x: 0, y: 0, width: 1, height: 1 })
