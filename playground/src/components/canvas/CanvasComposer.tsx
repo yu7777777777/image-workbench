@@ -4,7 +4,7 @@ import { useStore } from '../../store'
 import { isPoolBuild } from '../../lib/accountPool'
 import { isAgentTextApiProfile } from '../../lib/apiProfiles'
 import { getCanvasGenerationProfiles, resolveCanvasGenerationProfile } from '../../lib/canvasGenerationProfiles'
-import { CANVAS_ASSET_ROLE_LABELS, CANVAS_ASSET_ROLE_SHORT_LABELS, type SmartComposerImageRef } from '../../lib/canvasWorkflow'
+import { CANVAS_ASSET_ROLE_LABELS, type SmartComposerImageRef } from '../../lib/canvasWorkflow'
 import {
   ensureImageCached,
   ensureImageThumbnailCached,
@@ -14,6 +14,11 @@ import {
 } from '../../lib/imageCache'
 import { fetchAvailableImageModels, filterHiddenImageModels } from '../../lib/modelsCatalog'
 import { POOL_PROFILE_ID } from '../../lib/poolProfileIds'
+import {
+  CANVAS_LIBRARY_DRAG_MIME,
+  parseCanvasLibraryDragPayload,
+  type CanvasNodeGenerationInfo,
+} from '../../lib/canvasInteraction'
 import { CanvasIcon } from './CanvasIcon'
 
 const SIZE_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
@@ -32,36 +37,24 @@ const QUALITY_OPTIONS: ReadonlyArray<{ value: TaskParams['quality']; label: stri
   { value: 'high', label: '画质 高' },
 ]
 
-const ROLE_OPTIONS = Object.entries(CANVAS_ASSET_ROLE_SHORT_LABELS) as Array<[CanvasAssetRole, string]>
-
-function ComposerRefThumb({
-  item,
-  onInsertMention,
-  onRemove,
-  onRoleChange,
-}: {
-  item: SmartComposerImageRef
-  onInsertMention: () => void
-  onRemove: () => void
-  onRoleChange: (role: CanvasAssetRole) => void
-}) {
+function useComposerThumbSrc(imageId?: string, fallbackUrl = ''): string {
   const [src, setSrc] = useState(() =>
-    item.imageId ? getCachedThumbnailUrl(item.imageId) || getCachedImage(item.imageId) || '' : item.node.imageUrl || '',
+    imageId ? getCachedThumbnailUrl(imageId) || getCachedImage(imageId) || '' : fallbackUrl,
   )
   useEffect(() => {
     let cancelled = false
-    if (item.imageId) {
-      const cachedThumb = getCachedThumbnailUrl(item.imageId)
+    if (imageId) {
+      const cachedThumb = getCachedThumbnailUrl(imageId)
       if (cachedThumb) {
         setSrc(cachedThumb)
         return () => { cancelled = true }
       }
-      const fallbackFull = getCachedImage(item.imageId) || ''
+      const fallbackFull = getCachedImage(imageId) || ''
       setSrc(fallbackFull)
-      const unsubscribe = subscribeImageThumbnail(item.imageId, (thumb) => {
+      const unsubscribe = subscribeImageThumbnail(imageId, (thumb) => {
         if (!cancelled && thumb.dataUrl) setSrc(thumb.dataUrl)
       })
-      void ensureImageThumbnailCached(item.imageId)
+      void ensureImageThumbnailCached(imageId)
         .then((thumb) => {
           if (cancelled) return
           if (thumb?.dataUrl) {
@@ -69,14 +62,14 @@ function ComposerRefThumb({
             return
           }
           if (!fallbackFull) {
-            return ensureImageCached(item.imageId!).then((url) => {
+            return ensureImageCached(imageId).then((url) => {
               if (!cancelled && url) setSrc((prev) => prev || url)
             })
           }
         })
         .catch(() => {
           if (!cancelled && !fallbackFull) {
-            void ensureImageCached(item.imageId!)
+            void ensureImageCached(imageId)
               .then((url) => {
                 if (!cancelled && url) setSrc((prev) => prev || url)
               })
@@ -88,26 +81,39 @@ function ComposerRefThumb({
         unsubscribe()
       }
     }
-    setSrc(item.node.imageUrl || '')
+    setSrc(fallbackUrl)
     return () => { cancelled = true }
-  }, [item.imageId, item.node.imageUrl])
+  }, [imageId, fallbackUrl])
+  return src
+}
 
-  const role = item.node.assetRole || 'other'
-
+function ComposerRefThumbButton({
+  index,
+  src,
+  hasIndicator,
+  onInsertMention,
+  onRemove,
+}: {
+  index: number
+  src: string
+  hasIndicator?: boolean
+  onInsertMention: () => void
+  onRemove: () => void
+}) {
   return (
     <div className="canvas-composer-thumb">
-      <div className="canvas-composer-thumb-box" title={`点击插入 @图${item.index + 1}`}>
+      <div className="canvas-composer-thumb-box" title={`点击插入 @图${index + 1}`}>
         <button type="button" className="canvas-composer-thumb-btn" onClick={onInsertMention}>
-          {src ? <img src={src} alt={`图${item.index + 1}`} decoding="async" /> : <CanvasIcon name="image" size={14} />}
-          <span className="canvas-composer-thumb-idx">@图{item.index + 1}</span>
-          {(item.node.maskImageId || (item.node.comments?.length ?? 0) > 0) && (
+          {src ? <img src={src} alt={`图${index + 1}`} decoding="async" /> : <CanvasIcon name="image" size={14} />}
+          <span className="canvas-composer-thumb-idx">@图{index + 1}</span>
+          {hasIndicator && (
             <span className="canvas-composer-thumb-dot" title="含遮罩或标注" />
           )}
         </button>
         <button
           type="button"
           className="canvas-composer-thumb-remove"
-          aria-label={`移出 图${item.index + 1}`}
+          aria-label={`移出 图${index + 1}`}
           title="移出本次参考"
           onClick={(event) => {
             event.stopPropagation()
@@ -117,17 +123,50 @@ function ComposerRefThumb({
           ×
         </button>
       </div>
-      <select
-        aria-label={`图${item.index + 1} 角色`}
-        className={`canvas-composer-role-select ${role !== 'other' ? 'is-tagged' : ''}`}
-        value={role}
-        onChange={(event) => onRoleChange(event.target.value as CanvasAssetRole)}
-      >
-        {ROLE_OPTIONS.map(([value, label]) => (
-          <option key={value} value={value}>{label}</option>
-        ))}
-      </select>
     </div>
+  )
+}
+
+function ComposerRefThumb({
+  item,
+  onInsertMention,
+  onRemove,
+}: {
+  item: SmartComposerImageRef
+  onInsertMention: () => void
+  onRemove: () => void
+}) {
+  const src = useComposerThumbSrc(item.imageId, item.node.imageUrl || '')
+  return (
+    <ComposerRefThumbButton
+      index={item.index}
+      src={src}
+      hasIndicator={Boolean(item.node.maskImageId || (item.node.comments?.length ?? 0) > 0)}
+      onInsertMention={onInsertMention}
+      onRemove={onRemove}
+    />
+  )
+}
+
+function ExtraOriginRefThumb({
+  index,
+  imageId,
+  onInsertMention,
+  onRemove,
+}: {
+  index: number
+  imageId: string
+  onInsertMention: () => void
+  onRemove: () => void
+}) {
+  const src = useComposerThumbSrc(imageId)
+  return (
+    <ComposerRefThumbButton
+      index={index}
+      src={src}
+      onInsertMention={onInsertMention}
+      onRemove={onRemove}
+    />
   )
 }
 
@@ -142,7 +181,7 @@ interface CanvasComposerProps {
   onDeselectNode: (nodeId: string) => void
   onClearRefs: () => void
   onStartPickRef: () => void
-  onRoleChange: (nodeId: string, role: CanvasAssetRole) => void
+  onRoleChange?: (nodeId: string, role: CanvasAssetRole) => void
   profileId: string
   onProfileChange: (profileId: string) => void
   poolModel: string
@@ -161,6 +200,13 @@ interface CanvasComposerProps {
   onRewritePrompt: (textProfileId: string) => void
   hasNodes: boolean
   focusSignal: number
+  inspectedGeneration?: CanvasNodeGenerationInfo | null
+  isInspectingGenerated?: boolean
+  extraOriginRefImageIds?: string[]
+  onRemoveExtraRefImageId?: (imageId: string) => void
+  onCopyInspectedPrompt?: (prompt: string) => void
+  onUseInspectedPrompt?: (prompt: string) => void
+  onDropCanvasNodeRef?: (nodeId: string) => void
 }
 
 export const CanvasComposer = memo(function CanvasComposer(props: CanvasComposerProps) {
@@ -175,9 +221,14 @@ export const CanvasComposer = memo(function CanvasComposer(props: CanvasComposer
   const [poolModels, setPoolModels] = useState<string[]>([])
   const [mention, setMention] = useState<{ start: number; end: number; query: string; active: number } | null>(null)
   const [caret, setCaret] = useState(0)
+  const [promptExpanded, setPromptExpanded] = useState(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const mentionListRef = useRef<HTMLDivElement>(null)
   const isComposingRef = useRef(false)
+
+  useEffect(() => {
+    setPromptExpanded(false)
+  }, [props.inspectedGeneration?.prompt])
 
   useEffect(() => {
     if (!isSitePoolProfile) return
@@ -304,8 +355,10 @@ export const CanvasComposer = memo(function CanvasComposer(props: CanvasComposer
     }
   }
 
-  const hasSelection = props.selectedImages.length > 0 || props.selectedTextNodes.length > 0 || props.hasPinnedRefs
-  const showFull = hasSelection || !props.hasNodes || props.expanded || Boolean(props.prompt.trim())
+  const extraRefImageIds = props.extraOriginRefImageIds ?? []
+  const totalImageRefCount = props.selectedImages.length + extraRefImageIds.length
+  const hasSelection = totalImageRefCount > 0 || props.selectedTextNodes.length > 0 || props.hasPinnedRefs
+  const showFull = hasSelection || Boolean(props.isInspectingGenerated) || !props.hasNodes || props.expanded || Boolean(props.prompt.trim())
 
   if (!showFull) {
     return (
@@ -327,18 +380,89 @@ export const CanvasComposer = memo(function CanvasComposer(props: CanvasComposer
 
   const submitLabel = props.submitting
     ? '提交中…'
-    : props.selectedImages.length > 1
-      ? '融合生成'
-      : props.selectedImages.length === 1
-        ? '编辑生成'
-        : '生成'
+    : props.isInspectingGenerated
+      ? '重新生成'
+      : totalImageRefCount > 1
+        ? '融合生成'
+        : totalImageRefCount === 1
+          ? '编辑生成'
+          : '生成'
+
+  const inspectedInfo = props.inspectedGeneration ?? null
+  const inspected = !props.isInspectingGenerated && inspectedInfo?.prompt ? inspectedInfo : null
+  const inspectedMeta = inspected
+    ? [
+        inspected.model,
+        inspected.size && inspected.size !== 'auto' ? inspected.size : '',
+        inspected.quality && inspected.quality !== 'auto' ? inspected.quality : '',
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : ''
+  const inspectedCanExpand = Boolean(
+    inspected && (inspected.prompt.length > 110 || inspected.prompt.includes('\n')),
+  )
 
   return (
     <section
       className="canvas-composer"
       data-canvas-ui
       aria-label="画布底部创作框"
+      onDragOver={(event) => {
+        if (props.onDropCanvasNodeRef && event.dataTransfer.types.includes(CANVAS_LIBRARY_DRAG_MIME)) {
+          event.preventDefault()
+          event.stopPropagation()
+          event.dataTransfer.dropEffect = 'copy'
+        }
+      }}
+      onDrop={(event) => {
+        const raw = event.dataTransfer.getData(CANVAS_LIBRARY_DRAG_MIME)
+        if (!raw || !props.onDropCanvasNodeRef) return
+        const payload = parseCanvasLibraryDragPayload(raw)
+        if (payload?.kind === 'canvas-node') {
+          event.preventDefault()
+          event.stopPropagation()
+          props.onDropCanvasNodeRef(payload.nodeId)
+        }
+      }}
     >
+      {inspected && (
+        <div className="canvas-composer-origin-prompt" role="region" aria-label="图片生成提示词">
+          <div className="canvas-composer-origin-head">
+            <span className="canvas-composer-origin-label">
+              <CanvasIcon name="sparkles" size={12} />
+              <span>{inspected.kind === 'asset' ? '资产提示词' : inspected.inherited ? '原图生成提示词' : '生成提示词'}</span>
+            </span>
+            {inspectedMeta && <span className="canvas-composer-origin-meta">{inspectedMeta}</span>}
+            <div className="canvas-composer-origin-actions">
+              <button
+                type="button"
+                onClick={() => props.onCopyInspectedPrompt?.(inspected.prompt)}
+              >
+                复制
+              </button>
+              <button
+                type="button"
+                className="is-primary"
+                onClick={() => props.onUseInspectedPrompt?.(inspected.prompt)}
+              >
+                填入输入框
+              </button>
+              {inspectedCanExpand && (
+                <button
+                  type="button"
+                  onClick={() => setPromptExpanded((open) => !open)}
+                >
+                  {promptExpanded ? '收起' : '展开'}
+                </button>
+              )}
+            </div>
+          </div>
+          <div className={`canvas-composer-origin-body${promptExpanded ? ' is-expanded' : ''}`}>
+            {inspected.prompt}
+          </div>
+        </div>
+      )}
       <div className="canvas-composer-refs">
         {props.selectedImages.map((item) => (
           <ComposerRefThumb
@@ -346,9 +470,20 @@ export const CanvasComposer = memo(function CanvasComposer(props: CanvasComposer
             item={item}
             onInsertMention={() => insertAtCaret(`@图${item.index + 1} `)}
             onRemove={() => props.onDeselectNode(item.node.id)}
-            onRoleChange={(role) => props.onRoleChange(item.node.id, role)}
           />
         ))}
+        {extraRefImageIds.map((imageId, extraIdx) => {
+          const idx = props.selectedImages.length + extraIdx
+          return (
+            <ExtraOriginRefThumb
+              key={`extra-ref-${imageId}`}
+              index={idx}
+              imageId={imageId}
+              onInsertMention={() => insertAtCaret(`@图${idx + 1} `)}
+              onRemove={() => props.onRemoveExtraRefImageId?.(imageId)}
+            />
+          )
+        })}
         {props.selectedTextNodes.map((textNode) => (
           <div key={textNode.id} className="canvas-composer-text-chip" title={textNode.prompt || textNode.label}>
             <CanvasIcon name="text" size={12} />
@@ -370,7 +505,7 @@ export const CanvasComposer = memo(function CanvasComposer(props: CanvasComposer
             onClick={props.onStartPickRef}
           >
             <CanvasIcon name="plus" size={12} />
-            <span>{props.selectedImages.length > 0 ? '加参考' : '添加参考图'}</span>
+            <span>{totalImageRefCount > 0 ? '加参考' : '添加参考图'}</span>
           </button>
         )}
         {props.hasPinnedRefs && (
@@ -393,11 +528,13 @@ export const CanvasComposer = memo(function CanvasComposer(props: CanvasComposer
           rows={2}
           value={props.prompt}
           placeholder={
-            props.selectedImages.length > 1
-              ? '描述如何融合参考图（点击缩略图或输入 @ 引用 @图1/@图2；Enter 生成，Shift+Enter 换行）…'
-              : props.selectedImages.length === 1
-                ? '描述基于 @图1 的修改要求（也可从节点右侧 + 连线多图；Enter 生成，Shift+Enter 换行）…'
-                : '描述想生成的画面（Enter 生成，Shift+Enter 换行）…'
+            props.isInspectingGenerated
+              ? '编辑提示词以复用原参考图重新生成（如需基于此图继续修改，可拖节点右侧 + 连线或点上方「参考」）…'
+              : totalImageRefCount > 1
+                ? '描述如何融合参考图（点击缩略图或输入 @ 引用 @图1/@图2；Enter 生成，Shift+Enter 换行）…'
+                : totalImageRefCount === 1
+                  ? '描述基于 @图1 的修改要求（也可从节点右侧 + 连线多图；Enter 生成，Shift+Enter 换行）…'
+                  : '描述想生成的画面（Enter 生成，Shift+Enter 换行）…'
           }
           onCompositionStart={() => { isComposingRef.current = true }}
           onCompositionEnd={(event) => {

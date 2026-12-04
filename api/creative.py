@@ -16,7 +16,9 @@ from pydantic import BaseModel, Field, StringConstraints, field_validator, model
 from api.support import require_identity
 from services.config import DATA_DIR
 
-CreativeKind = Literal["prompt", "style", "skill"]
+CreativeKind = Literal["prompt", "style", "skill", "asset"]
+AssetCategory = Literal["", "model", "scene", "product", "style"]
+VALID_ASSET_CATEGORIES = {"model", "scene", "product", "style"}
 MAX_COVER_BYTES = 25 * 1024 * 1024
 MAX_IMAGE_PIXELS = 40_000_000
 TARGET_STORED_MAX_SIDE = 1280
@@ -26,7 +28,7 @@ MAX_TAGS = 10
 MAX_TAG_LENGTH = 16
 EncodedImage = Annotated[str, StringConstraints(max_length=(MAX_COVER_BYTES + 2) // 3 * 4)]
 ITEM_COLUMNS = """
-    creative_items.id, kind, title, content, updated_at, creative_items.owner_id, cover IS NOT NULL AS has_cover,
+    creative_items.id, kind, asset_category, title, content, updated_at, creative_items.owner_id, cover IS NOT NULL AS has_cover,
     (SELECT group_concat(id) FROM (
         SELECT id FROM creative_examples WHERE item_id = creative_items.id ORDER BY position
     )) AS example_ids
@@ -71,8 +73,9 @@ class ExampleInput(BaseModel):
 
 class CreativeInput(BaseModel):
     kind: CreativeKind
+    asset_category: AssetCategory = ""
     title: Annotated[str, StringConstraints(strip_whitespace=True, max_length=60)] = ""
-    content: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=16_000)]
+    content: Annotated[str, StringConstraints(strip_whitespace=True, max_length=16_000)] = ""
     tags: list[str] | None = None
     cover: EncodedImage | None = None
     examples: Annotated[list[ExampleInput], Field(max_length=MAX_EXAMPLES)] | None = None
@@ -83,6 +86,19 @@ class CreativeInput(BaseModel):
         if value is None:
             return None
         return _normalize_tags(value)
+
+    @model_validator(mode="after")
+    def validate_kind_fields(self):
+        if self.kind == "asset":
+            if self.asset_category not in VALID_ASSET_CATEGORIES:
+                raise ValueError("请选择视觉资产分类")
+            if not self.content and not self.examples and not self.cover:
+                raise ValueError("视觉资产至少需要上传一张参考图或填写特征描述")
+        else:
+            if not self.content:
+                raise ValueError("请输入正文内容")
+            self.asset_category = ""
+        return self
 
 
 class FavoriteInput(BaseModel):
@@ -146,8 +162,13 @@ def _item(row: sqlite3.Row, tags: list[str] | None = None, user: AuthContext | N
     owner_id = str(item.pop("owner_id", "") or "")
     item["example_ids"] = examples.split(",") if examples else []
     item["kind"] = "prompt" if row["kind"] == "style" else row["kind"]
+    item["asset_category"] = str(row["asset_category"] or "") if item["kind"] == "asset" else ""
     text = " ".join(row["content"].split())
-    item["display_title"] = row["title"] or (text[:28] + "…" if len(text) > 28 else text)
+    item["display_title"] = (
+        row["title"]
+        or (text[:28] + "…" if len(text) > 28 else text)
+        or ("未命名资产" if item["kind"] == "asset" else "未命名条目")
+    )
     item["has_cover"] = bool(row["has_cover"])
     item["is_favorite"] = bool(row["is_favorite"])
     item["is_mine"] = bool(user and owner_id and owner_id == user.id)
@@ -225,6 +246,7 @@ def create_router(db_path: Path = DATA_DIR / "creative.db") -> APIRouter:
                     CREATE TABLE IF NOT EXISTS creative_items (
                         id TEXT PRIMARY KEY,
                         kind TEXT NOT NULL,
+                        asset_category TEXT NOT NULL DEFAULT '',
                         title TEXT NOT NULL,
                         content TEXT NOT NULL,
                         cover BLOB,
@@ -238,7 +260,12 @@ def create_router(db_path: Path = DATA_DIR / "creative.db") -> APIRouter:
                 }
                 if "owner_id" not in columns:
                     connection.execute("ALTER TABLE creative_items ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''")
+                if "asset_category" not in columns:
+                    connection.execute("ALTER TABLE creative_items ADD COLUMN asset_category TEXT NOT NULL DEFAULT ''")
                 connection.execute("CREATE INDEX IF NOT EXISTS creative_items_owner ON creative_items(owner_id)")
+                connection.execute(
+                    "CREATE INDEX IF NOT EXISTS creative_items_kind_category ON creative_items(kind, asset_category)"
+                )
                 connection.execute("""
                     CREATE TABLE IF NOT EXISTS creative_favorites (
                         owner_id TEXT NOT NULL,
@@ -302,15 +329,18 @@ def create_router(db_path: Path = DATA_DIR / "creative.db") -> APIRouter:
         response: Response,
         user: AuthUser,
         kind: CreativeKind | None = None,
+        category: str | None = None,
         favorites_only: bool = False,
         tag: str | None = None,
     ):
         response.headers["Cache-Control"] = "private, no-store"
         clean_tag = " ".join(tag.strip().lstrip("#").split()) if tag else None
+        clean_category = category.strip() if category and category.strip() else None
         with connect() as connection:
             rows = connection.execute(
                 f"""SELECT {ITEM_WITH_FAVORITE} {ITEMS_BY_OWNER}
                     WHERE (? IS NULL OR kind = ? OR (? = 'prompt' AND kind = 'style'))
+                        AND (? IS NULL OR asset_category = ?)
                         AND (? = 0 OR creative_favorites.item_id IS NOT NULL)
                         AND (? IS NULL OR EXISTS (
                             SELECT 1 FROM creative_item_tags
@@ -318,7 +348,7 @@ def create_router(db_path: Path = DATA_DIR / "creative.db") -> APIRouter:
                                 AND LOWER(creative_item_tags.tag) = LOWER(?)
                         ))
                     ORDER BY updated_at DESC, creative_items.id""",
-                (user.id, kind, kind, kind, favorites_only, clean_tag, clean_tag),
+                (user.id, kind, kind, kind, clean_category, clean_category, favorites_only, clean_tag, clean_tag),
             ).fetchall()
             tags_map = _load_tags_map(connection, [row["id"] for row in rows])
             return {"items": [_item(row, tags_map.get(row["id"], []), user) for row in rows]}
@@ -329,8 +359,15 @@ def create_router(db_path: Path = DATA_DIR / "creative.db") -> APIRouter:
         examples = _prepare_examples(payload)
         with connect() as connection:
             connection.execute(
-                "INSERT INTO creative_items (id, kind, title, content, owner_id) VALUES (?, ?, ?, ?, ?)",
-                (str(item_id), "prompt" if payload.kind == "style" else payload.kind, payload.title, payload.content, user.id),
+                "INSERT INTO creative_items (id, kind, asset_category, title, content, owner_id) VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    str(item_id),
+                    "prompt" if payload.kind == "style" else payload.kind,
+                    payload.asset_category if payload.kind == "asset" else "",
+                    payload.title,
+                    payload.content,
+                    user.id,
+                ),
             )
             _replace_examples(connection, item_id, examples)
             _replace_tags(connection, item_id, payload.tags or [])
@@ -347,9 +384,15 @@ def create_router(db_path: Path = DATA_DIR / "creative.db") -> APIRouter:
         with connect() as connection:
             ensure_can_manage(connection, item_id, user, "编辑")
             connection.execute("""
-                UPDATE creative_items SET kind = ?, title = ?, content = ?,
+                UPDATE creative_items SET kind = ?, asset_category = ?, title = ?, content = ?,
                     updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?
-            """, ("prompt" if payload.kind == "style" else payload.kind, payload.title, payload.content, str(item_id)))
+            """, (
+                "prompt" if payload.kind == "style" else payload.kind,
+                payload.asset_category if payload.kind == "asset" else "",
+                payload.title,
+                payload.content,
+                str(item_id),
+            ))
             _replace_examples(connection, item_id, examples)
             if "tags" in payload.model_fields_set:
                 _replace_tags(connection, item_id, payload.tags or [])

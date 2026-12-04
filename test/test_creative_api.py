@@ -264,3 +264,78 @@ def test_legacy_style_and_image_survive_upgrade_and_ordered_example_edits(tmp_pa
     assert client.get(f"{url}/examples/{new_id}", headers=admin).status_code == 404
     assert client.get(f"{url}/cover", headers=admin).content == legacy.getvalue()
     assert client.post("/api/creative", headers=admin, json={**input_data, "examples": [encoded] * 7}).status_code == 422
+    assert item["asset_category"] == ""
+
+
+def test_creative_visual_assets_categories_sharing_and_validation(tmp_path, monkeypatch):
+    monkeypatch.setenv("CHATGPT2API_AUTH_KEY", "creative-test-admin")
+    users = {
+        "asset-user-a": {"id": "user-a", "role": "user"},
+        "asset-user-b": {"id": "user-b", "role": "user"},
+    }
+    monkeypatch.setattr(support.auth_service, "authenticate", lambda token: users.get(token))
+    app = FastAPI()
+    app.include_router(create_router(tmp_path / "creative.db"))
+    client = TestClient(app)
+    admin = {"Authorization": "Bearer creative-test-admin"}
+    user_a = {"Authorization": "Bearer asset-user-a"}
+    user_b = {"Authorization": "Bearer asset-user-b"}
+
+    photo = io.BytesIO()
+    Image.new("RGB", (320, 320), "beige").save(photo, "PNG")
+    encoded = {"data": base64.b64encode(photo.getvalue()).decode()}
+
+    # Validation: asset requires valid category and at least image or content
+    assert client.post("/api/creative", headers=user_a, json={
+        "kind": "asset", "title": "无分类", "examples": [encoded],
+    }).status_code == 422
+    assert client.post("/api/creative", headers=user_a, json={
+        "kind": "asset", "asset_category": "model", "title": "空资产", "content": "", "examples": [],
+    }).status_code == 422
+
+    # Image-only model asset by user_a
+    model_resp = client.post("/api/creative", headers=user_a, json={
+        "kind": "asset",
+        "asset_category": "model",
+        "title": "布偶猫模特",
+        "content": "",
+        "tags": ["宠物", "猫"],
+        "examples": [encoded],
+    })
+    assert model_resp.status_code == 201
+    model_item = model_resp.json()
+    assert model_item["kind"] == "asset"
+    assert model_item["asset_category"] == "model"
+    assert model_item["display_title"] == "布偶猫模特"
+
+    # Scene asset with description by admin
+    scene_resp = client.post("/api/creative", headers=admin, json={
+        "kind": "asset",
+        "asset_category": "scene",
+        "title": "",
+        "content": "日系原木风客厅，落地窗柔和采光，米色地毯",
+        "examples": [encoded],
+    })
+    assert scene_resp.status_code == 201
+    scene_item = scene_resp.json()
+    assert scene_item["asset_category"] == "scene"
+
+    # Shared read & filtering across logged-in users
+    all_assets = client.get("/api/creative?kind=asset", headers=user_b).json()["items"]
+    assert {item["id"] for item in all_assets} == {model_item["id"], scene_item["id"]}
+    model_only = client.get("/api/creative?kind=asset&category=model", headers=user_b).json()["items"]
+    assert [item["id"] for item in model_only] == [model_item["id"]]
+    scene_only = client.get("/api/creative?kind=asset&category=scene", headers=user_b).json()["items"]
+    assert [item["id"] for item in scene_only] == [scene_item["id"]]
+    assert client.get("/api/creative?kind=prompt", headers=user_b).json()["items"] == []
+
+    # Favorites & permission isolation
+    assert client.put(f"/api/creative/{model_item['id']}/favorite", headers=user_b, json={"favorite": True}).status_code == 204
+    assert client.put(f"/api/creative/{model_item['id']}", headers=user_b, json={
+        "kind": "asset", "asset_category": "scene", "title": "篡改", "examples": [encoded],
+    }).status_code == 403
+    assert client.delete(f"/api/creative/{model_item['id']}", headers=user_b).status_code == 403
+    assert client.put(f"/api/creative/{model_item['id']}", headers=user_a, json={
+        "kind": "asset", "asset_category": "model", "title": "蓝眼布偶猫", "content": "奶油色长毛", "examples": [encoded],
+    }).status_code == 200
+    assert client.delete(f"/api/creative/{model_item['id']}", headers=admin).status_code == 204

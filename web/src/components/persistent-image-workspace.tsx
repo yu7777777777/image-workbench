@@ -14,6 +14,9 @@ function PersistentImageWorkspaceInner() {
   const rawMode = searchParams.get("mode");
   const currentMode = rawMode === "agent" ? "agent" : rawMode === "canvas" ? "canvas" : "gallery";
   const creativeItemId = searchParams.get("creative");
+  const creativeRef = searchParams.get("ref") || undefined;
+  const creativeTextParam = searchParams.get("text");
+  const creativeIncludeText = creativeTextParam === null ? undefined : creativeTextParam !== "0";
 
   const [session, setSession] = useState<StoredAuthSession | null>(null);
   const [hasVisitedImage, setHasVisitedImage] = useState(isImageRoute);
@@ -74,12 +77,22 @@ function PersistentImageWorkspaceInner() {
       router.replace(`/image/?mode=${currentMode}`);
     };
     window.addEventListener("message", receive);
-    target.postMessage({ type: "apply-creative-item", requestId, id: creativeItemId, mode: currentMode }, window.location.origin);
+    target.postMessage(
+      {
+        type: "apply-creative-item",
+        requestId,
+        id: creativeItemId,
+        mode: currentMode,
+        ...(creativeRef ? { ref: creativeRef } : {}),
+        ...(creativeIncludeText !== undefined ? { includeText: creativeIncludeText } : {}),
+      },
+      window.location.origin,
+    );
     return () => {
       window.removeEventListener("message", receive);
       target.postMessage({ type: "cancel-creative-item", requestId }, window.location.origin);
     };
-  }, [ready, isImageRoute, creativeItemId, currentMode, session, router]);
+  }, [ready, isImageRoute, creativeItemId, creativeRef, creativeIncludeText, currentMode, session, router]);
 
   // 当用户从创意广场或其他页面返回图片工作台时，通知常驻 iframe 刷新广场收藏状态。
   useEffect(() => {
@@ -163,7 +176,7 @@ function PersistentImageWorkspaceInner() {
       }
       if (event.data?.type === "open-creative-library" && isImageRoute) {
         const kind = event.data.kind;
-        router.push(kind === "prompt" || kind === "skill" ? `/creative/?kind=${kind}` : "/creative/");
+        router.push(kind === "prompt" || kind === "skill" || kind === "asset" ? `/creative/?kind=${kind}` : "/creative/");
       }
     };
 

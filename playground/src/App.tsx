@@ -28,7 +28,9 @@ import { getOwnerScopedKey, getWorkbenchOwner, WORKBENCH_PERSIST_BASE_KEY } from
 import { useHashRouter } from './hooks/useHashRouter'
 import ErrorBoundary from './components/ErrorBoundary'
 import { ToastProvider } from './components/ui/Toast'
-import { appendCreativeText, fetchCreative, type CanvasCreativeTransfer, type CreativeItem } from './lib/creativeLibrary'
+import { appendCreativeText, blobToDataUrl, fetchCreative, fetchCreativeItemImages, type CanvasCreativeTransfer, type CreativeItem } from './lib/creativeLibrary'
+import { storeImage } from './lib/db'
+import { cacheImage } from './lib/imageCache'
 import { normalizeAgentSkill, readAgentSkillMarkdown } from './lib/agentSkill'
 
 let defaultConfigImportStarted = false
@@ -177,8 +179,8 @@ export default function App() {
       if (e.source === window.parent && e.data?.type === 'apply-playground-settings' && e.data.owner === getWorkbenchOwner()) {
         applyQueuedWorkbenchSettings(useStore.getState().setSettings)
       }
-      if (!isPoolBuild || e.source !== window.parent || !getWorkbenchOwner().startsWith('admin:')) return
-      const { type, requestId, id, mode } = e.data ?? {}
+      if (!isPoolBuild || e.source !== window.parent || !getWorkbenchOwner()) return
+      const { type, requestId, id, mode, ref, includeText } = e.data ?? {}
       if (type === 'cancel-creative-item' && pendingCreative?.id === requestId) {
         pendingCreative?.controller.abort()
         pendingCreative = undefined
@@ -200,20 +202,26 @@ export default function App() {
       pendingCreative = { id: requestId, controller }
       const owner = getWorkbenchOwner()
       const destination = mode === 'agent' && useStore.getState().appMode === 'agent' ? getActiveAgentConversation().id : null
-      void fetchCreative<CreativeItem>(`/${id}`, controller.signal).then((item) => {
+      void fetchCreative<CreativeItem>(`/${id}`, controller.signal).then(async (item) => {
         if (controller.signal.aborted || owner !== getWorkbenchOwner()) return
         const state = useStore.getState()
         if (state.appMode !== mode || (mode === 'agent' && state.activeAgentConversationId !== destination)) {
           throw new Error('工作区已切换，请重新选择创意条目')
         }
-        if (item.kind !== 'prompt' && (item.kind !== 'skill' || mode !== 'agent')) {
+        if (item.kind !== 'prompt' && item.kind !== 'asset' && (item.kind !== 'skill' || mode !== 'agent')) {
           throw new Error('此条目无法用于当前模式')
         }
         if (mode === 'canvas') {
-          setCanvasCreative({ item, signal: controller.signal, finish: () => {
-            setCanvasCreative((current) => current?.signal === controller.signal ? null : current)
-            finish()
-          } })
+          setCanvasCreative({
+            item,
+            ref: typeof ref === 'string' && ref ? ref : undefined,
+            includeText: typeof includeText === 'boolean' ? includeText : undefined,
+            signal: controller.signal,
+            finish: () => {
+              setCanvasCreative((current) => current?.signal === controller.signal ? null : current)
+              finish()
+            },
+          })
           return
         }
         if (item.kind === 'skill') {
@@ -227,8 +235,39 @@ export default function App() {
           }
         } else {
           if (mode === 'gallery' && state.filterFavorite && !state.activeFavoriteCollectionId) state.setFilterFavorite(false)
-          state.setPrompt(appendCreativeText(state.prompt, item.content))
-          state.showToast('已加入当前输入框', 'success')
+          const hasText = Boolean(item.content.trim())
+          const refArg = typeof ref === 'string' && ref ? ref : (!hasText ? 'all' : undefined)
+          const shouldAddImages = Boolean(refArg)
+          const shouldAddText = item.kind === 'prompt' ? includeText !== false : (includeText !== false && hasText)
+          let addedCount = 0
+          if (shouldAddImages) {
+            const blobs = await fetchCreativeItemImages(item, refArg, controller.signal)
+            if (controller.signal.aborted || owner !== getWorkbenchOwner()) return
+            for (const blob of blobs) {
+              const dataUrl = await blobToDataUrl(blob)
+              const imageId = await storeImage(dataUrl, 'upload')
+              cacheImage(imageId, dataUrl)
+              useStore.getState().addInputImage({ id: imageId, dataUrl })
+              addedCount += 1
+            }
+          }
+          if (shouldAddText && hasText) {
+            const currentPrompt = useStore.getState().prompt
+            useStore.getState().setPrompt(appendCreativeText(currentPrompt, item.content))
+          }
+          if (item.kind === 'asset') {
+            if (shouldAddText && hasText && addedCount > 0) {
+              state.showToast(`已填入「${item.display_title}」提示词并导入参考图（${addedCount} 张）`, 'success')
+            } else if (shouldAddText && hasText) {
+              state.showToast(`已将「${item.display_title}」提示词填入输入框`, 'success')
+            } else if (addedCount > 0) {
+              state.showToast(`已添加「${item.display_title}」为参考图（${addedCount} 张）`, 'success')
+            } else {
+              state.showToast('已加入资产描述到当前输入框', 'success')
+            }
+          } else {
+            state.showToast(addedCount > 0 ? `已填入提示词并添加 ${addedCount} 张参考图` : '已加入当前输入框', 'success')
+          }
         }
         finish()
       }).catch((error: unknown) => {

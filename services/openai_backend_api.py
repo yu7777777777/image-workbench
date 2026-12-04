@@ -274,12 +274,16 @@ class OpenAIBackendAPI:
         self.pow_script_sources: list[str] = []
         self.pow_data_build = ""
         self.progress_callback: Callable[[str], None] | None = None
-        self.session = requests.Session(**proxy_settings.build_session_kwargs(
+        self.session = self._build_session()
+
+    def _build_session(self) -> requests.Session:
+        """创建并配置与当前指纹绑定的 HTTP 会话。"""
+        session = requests.Session(**proxy_settings.build_session_kwargs(
             account=self.account,
             impersonate=self.fp["impersonate"],
             verify=True,
         ))
-        self.session.headers.update({
+        session.headers.update({
             "User-Agent": self.user_agent,
             "Origin": self.base_url,
             "Referer": self.base_url + "/",
@@ -306,7 +310,7 @@ class OpenAIBackendAPI:
             "OAI-Client-Build-Number": self.client_build_number,
         })
         if self.access_token:
-            self.session.headers["Authorization"] = f"Bearer {self.access_token}"
+            session.headers["Authorization"] = f"Bearer {self.access_token}"
             account_id = str(self.account.get("account_id") or "").strip()
             if not account_id:
                 try:
@@ -320,7 +324,23 @@ class OpenAIBackendAPI:
                 # ChatGPT now routes authenticated conversation requests by
                 # account ID. Without this header the image conversation POST
                 # can return an empty 404 even when the bearer token is valid.
-                self.session.headers["ChatGPT-Account-Id"] = account_id
+                session.headers["ChatGPT-Account-Id"] = account_id
+        return session
+
+    def _reset_session(self) -> None:
+        """在首页预热被 Cloudflare 挑战拦截时销毁旧连接与指纹并重建干净会话。"""
+        current = getattr(self, "session", None)
+        if not isinstance(current, requests.Session):
+            return
+        try:
+            current.close()
+        except Exception:
+            pass
+        self.fp = self._build_fp()
+        self.user_agent = self.fp["user-agent"]
+        self.device_id = self.fp["oai-device-id"]
+        self.session_id = self.fp["oai-session-id"]
+        self.session = self._build_session()
 
     def close(self) -> None:
         if getattr(self, "_closed", False):
@@ -2825,6 +2845,7 @@ class OpenAIBackendAPI:
                     "status": response.status_code,
                 })
                 if attempt < BOOTSTRAP_MAX_ATTEMPTS:
+                    self._reset_session()
                     time.sleep(min(BOOTSTRAP_RETRY_BASE_DELAY * attempt, BOOTSTRAP_RETRY_MAX_DELAY))
                     continue
                 break
