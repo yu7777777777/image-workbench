@@ -18,7 +18,35 @@ const state = vi.hoisted(() => ({
   showToast: vi.fn(),
   openFavoritePicker: vi.fn(),
   sendImageToCanvas: vi.fn(),
+  setPrompt: vi.fn(),
 }))
+
+const poolState = vi.hoisted(() => ({ isPoolBuild: false }))
+const reverseMock = vi.hoisted(() => ({
+  reversePromptFromImage: vi.fn().mockResolvedValue('反推：奶油色蓝眼布偶猫，日系暖光客厅'),
+  getAgentTextApiProfile: vi.fn().mockReturnValue({ id: 'shared-text', model: 'gpt-4o' }),
+}))
+
+vi.mock('../lib/accountPool', () => ({
+  POOL_KEY: 'chatgpt2api-session',
+  get isPoolBuild() {
+    return poolState.isPoolBuild
+  },
+}))
+vi.mock('../lib/imageReversePrompt', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../lib/imageReversePrompt')>()
+  return {
+    ...actual,
+    reversePromptFromImage: reverseMock.reversePromptFromImage,
+  }
+})
+vi.mock('../lib/apiProfiles', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../lib/apiProfiles')>()
+  return {
+    ...actual,
+    getAgentTextApiProfile: reverseMock.getAgentTextApiProfile,
+  }
+})
 
 vi.mock('../store', () => ({
   useStore: (selector: (value: typeof state) => unknown) => selector(state),
@@ -68,6 +96,7 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
+  poolState.isPoolBuild = false
   await act(async () => root.unmount())
   container.remove()
   vi.clearAllMocks()
@@ -146,4 +175,66 @@ it('保留图片切换、灯箱、下载、标注、编辑、复用及关闭交�
   await act(async () => (container.firstElementChild as HTMLElement).click())
   expect(state.setDetailTaskId).toHaveBeenLastCalledWith(null)
   expect(state.setDetailTaskId).toHaveBeenCalledTimes(6)
+})
+
+it('在账号池构建下显示「存入广场」并打开预填当前提示词与选中图片的弹窗，且支持 AI 反推一键存入资产', async () => {
+  poolState.isPoolBuild = true
+  state.tasks = [{
+    ...state.tasks[0],
+    prompt: '生成宠物模特场景图',
+  }]
+  await act(async () => root.render(<DetailModal />))
+  const saveButton = Array.from(container.querySelectorAll<HTMLButtonElement>('button'))
+    .find((button) => button.textContent?.includes('存入广场'))
+  expect(saveButton).toBeTruthy()
+  await act(async () => saveButton!.click())
+
+  const dialog = container.querySelector('[role="dialog"][aria-labelledby="save-creative-prompt-title"]')
+  expect(dialog).not.toBeNull()
+  const textarea = dialog!.querySelector('textarea')!
+  expect(textarea.value).toBe('生成宠物模特场景图')
+  expect(dialog!.querySelector('button[aria-label="示例图 1"]')?.getAttribute('aria-pressed')).toBe('true')
+  expect(dialog!.querySelector('button[aria-label="示例图 2"]')?.getAttribute('aria-pressed')).toBe('false')
+
+  // Escape 只关闭存入弹窗，不关闭详情弹窗
+  await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })))
+  expect(container.querySelector('[role="dialog"][aria-labelledby="save-creative-prompt-title"]')).toBeNull()
+  expect(state.setDetailTaskId).not.toHaveBeenCalled()
+
+  // 点击 AI 反推按钮后支持直接「存为资产」
+  const reverseBtn = container.querySelector<HTMLButtonElement>('button[aria-label="AI 反推提示词"]')!
+  await act(async () => reverseBtn.click())
+  expect(reverseMock.reversePromptFromImage).toHaveBeenCalledWith(expect.objectContaining({
+    mode: 'full',
+    dataUrl: 'blob:test-portrait',
+  }))
+  expect(container.textContent).toContain('反推：奶油色蓝眼布偶猫')
+  const saveAssetBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button'))
+    .find((b) => b.textContent === '存为资产')!
+  await act(async () => saveAssetBtn.click())
+  const assetDialog = container.querySelector('[role="dialog"][aria-labelledby="save-creative-prompt-title"]')!
+  expect(assetDialog.querySelector('h3')?.textContent).toBe('存入视觉资产')
+  expect(assetDialog.querySelector('textarea')?.value).toBe('反推：奶油色蓝眼布偶猫，日系暖光客厅')
+})
+
+it('详情页点击「拆解」反推后可直接「拆存为 3 项资产」并免重跑预填 3 类草稿', async () => {
+  poolState.isPoolBuild = true
+  reverseMock.reversePromptFromImage.mockResolvedValueOnce(
+    '【主体特征】蓝眼奶油色长毛布偶猫\n【场景环境】日系原木客厅\n【色调与光影】暖阳柔和窗光',
+  )
+  await act(async () => root.render(<DetailModal />))
+
+  const reverseBtn = container.querySelector<HTMLButtonElement>('button[aria-label="AI 反推提示词"]')!
+  await act(async () => reverseBtn.click())
+
+  const splitSaveBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button'))
+    .find((b) => b.textContent === '拆存为 3 项资产')!
+  expect(splitSaveBtn).toBeTruthy()
+  await act(async () => splitSaveBtn.click())
+
+  const assetDialog = container.querySelector('[role="dialog"][aria-labelledby="save-creative-prompt-title"]')!
+  expect(assetDialog.textContent).toContain('已选 3 类资产')
+  expect(assetDialog.querySelector<HTMLTextAreaElement>('textarea[aria-label="角色·模特 特征描述"]')?.value).toBe('蓝眼奶油色长毛布偶猫')
+  expect(assetDialog.querySelector<HTMLTextAreaElement>('textarea[aria-label="场景·背景 特征描述"]')?.value).toBe('日系原木客厅')
+  expect(assetDialog.querySelector<HTMLTextAreaElement>('textarea[aria-label="风格·色调 特征描述"]')?.value).toBe('暖阳柔和窗光')
 })

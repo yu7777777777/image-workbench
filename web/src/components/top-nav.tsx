@@ -94,6 +94,7 @@ const navigationGroups: NavGroup[] = [
     icon: Layers01Icon,
     items: [
       { href: "/creative?kind=prompt", label: "生图提示词" },
+      { href: "/creative?kind=asset", label: "视觉资产" },
       { href: "/creative?kind=skill", label: "Agent 预设" },
       { href: "/knowledge", label: "知识库", role: "admin" },
       { href: "/accounts", label: "号池管理", role: "admin" },
@@ -453,7 +454,7 @@ function TopNavInner({ children }: { children?: ReactNode }) {
   const section = searchParams.get("section");
   const currentHref = route === "/image"
     ? `/image?mode=${mode === "agent" || mode === "canvas" ? mode : "gallery"}`
-    : route === "/creative" && (kind === "prompt" || kind === "skill")
+    : route === "/creative" && (kind === "prompt" || kind === "skill" || kind === "asset")
       ? `/creative?kind=${kind}`
       : route === "/settings" && section
         ? `/settings?section=${section}`

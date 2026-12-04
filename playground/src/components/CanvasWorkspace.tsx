@@ -3,7 +3,7 @@ import { createInputImageFromFile, submitTask, useStore } from '../store'
 import type { CanvasAssetRole, CanvasNode, CanvasProject, InputImage, TaskParams } from '../types'
 import { DEFAULT_PARAMS } from '../types'
 import { getImage, storeImage } from '../lib/db'
-import { ensureImageCached } from '../lib/imageCache'
+import { cacheImage, ensureImageCached } from '../lib/imageCache'
 import { downloadImageIds } from '../lib/downloadImages'
 import {
   buildSmartCanvasInput,
@@ -18,10 +18,33 @@ import {
 } from '../lib/canvasWorkflow'
 import { rewriteCanvasPrompt } from '../lib/canvasPromptRewrite'
 import { fitToRect, getPinchTransform, screenToWorld, zoomAtScreenPoint, zoomByDelta, type CanvasTransform } from '../lib/canvasTransform'
+import {
+  CANVAS_LIBRARY_DRAG_MIME,
+  computeSnapGuides,
+  computeTidyGridLayout,
+  computeWheelGesture,
+  isGeneratedCanvasNode,
+  loadCanvasInteractionMode,
+  loadCanvasShowEdges,
+  parseCanvasLibraryDragPayload,
+  resolveCanvasLineageSourceIds,
+  resolveNodeGenerationInfo,
+  resolveNodeOriginRefs,
+  saveCanvasInteractionMode,
+  saveCanvasShowEdges,
+  type CanvasInteractionMode,
+  type SnapGuide,
+  type SnapRect,
+} from '../lib/canvasInteraction'
 import { isPoolBuild } from '../lib/accountPool'
 import { getAgentTextApiProfile, isAgentTextApiProfile } from '../lib/apiProfiles'
 import { useCanvasProject } from '../hooks/useCanvasProject'
-import type { CanvasCreativeTransfer } from '../lib/creativeLibrary'
+import {
+  blobToDataUrl,
+  fetchCreativeItemImages,
+  type CanvasCreativeTransfer,
+  type CreativeItem,
+} from '../lib/creativeLibrary'
 import type { ImageAnnotatorBrushUsage, ImageAnnotatorMode } from './ImageAnnotatorModal'
 import { CanvasNodeCard } from './canvas/CanvasNodeCard'
 import { CanvasNodeFloatingBar, type ScreenRect } from './canvas/CanvasNodeFloatingBar'
@@ -46,6 +69,8 @@ type Gesture = {
   start: Point
   positions?: Array<{ id: string; position: Point }>
   positionMap?: Map<string, Point>
+  movingBounds?: SnapRect
+  snapOtherRects?: SnapRect[]
   pendingOrigin?: Point
   clickNodeId?: string
   clearSelectionOnClick?: boolean
@@ -60,6 +85,31 @@ type Gesture = {
 
 const editable = (target: EventTarget | null) =>
   target instanceof Element && Boolean(target.closest('input,textarea,select,[contenteditable="true"]'))
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return true
+    } catch {
+      // HTTP 局域网等环境下退回 textarea 复制
+    }
+  }
+  try {
+    const textarea = document.createElement('textarea')
+    textarea.value = text
+    textarea.setAttribute('readonly', '')
+    textarea.style.position = 'fixed'
+    textarea.style.left = '-9999px'
+    document.body.appendChild(textarea)
+    textarea.select()
+    const ok = document.execCommand('copy')
+    textarea.remove()
+    return ok
+  } catch {
+    return false
+  }
+}
 
 const snapshotCanvasNodes = (nodes: CanvasNode[]): CanvasNode[] =>
   nodes.map((node) => {
@@ -90,7 +140,10 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
   const pendingCanvasImports = useStore((state) => state.pendingCanvasImports)
   const { loaded, status, save, load, projects, activeProjectId, switchProject, createProject, renameProject, removeProject } = useCanvasProject()
 
-  const [tool, setTool] = useState<'select' | 'hand'>('hand')
+  const [tool, setTool] = useState<'select' | 'hand'>('select')
+  const [interactionMode, setInteractionMode] = useState<CanvasInteractionMode>(() => loadCanvasInteractionMode())
+  const [showEdges, setShowEdges] = useState<boolean>(() => loadCanvasShowEdges())
+  const [snapGuides, setSnapGuides] = useState<SnapGuide[]>([])
   const [spacePressed, setSpacePressed] = useState(false)
   const [panningActive, setPanningActive] = useState(false)
   const [minimapOpen, setMinimapOpen] = useState(false)
@@ -119,6 +172,11 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
   const [composerExpanded, setComposerExpanded] = useState(false)
   const [composerFocusSignal, setComposerFocusSignal] = useState(0)
   const [composerRefNodeIds, setComposerRefNodeIds] = useState<string[]>([])
+  const [composerOriginRefOverride, setComposerOriginRefOverride] = useState<{
+    forNodeId: string
+    canvasIds: string[]
+    extraImageIds: string[]
+  } | null>(null)
   const [pendingTarget, setPendingTarget] = useState<PendingTargetRect | null>(null)
   const [wiringDraft, setWiringDraft] = useState<{ sourceId: string; from: Point; to: Point; hoverNodeId: string | null; hoverPending: boolean } | null>(null)
   const [wiringPickMode, setWiringPickMode] = useState(false)
@@ -129,6 +187,9 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
   const [composerCount, setComposerCount] = useState(1)
   const [composerSubmitting, setComposerSubmitting] = useState(false)
   const [composerRewriting, setComposerRewriting] = useState(false)
+  const autoPromptRef = useRef<{ nodeId: string; text: string } | null>(null)
+  const composerPromptRef = useRef(composerPrompt)
+  composerPromptRef.current = composerPrompt
 
   const clipboard = useRef<CanvasNode[]>([])
   const gesture = useRef<Gesture | null>(null)
@@ -136,6 +197,8 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
   const pinch = useRef<{ transform: typeof transform; centroid: Point; distance: number } | null>(null)
   const space = useRef(false)
   const suppressGroupClick = useRef(false)
+  const interactionModeRef = useRef<CanvasInteractionMode>(interactionMode)
+  interactionModeRef.current = interactionMode
   const history = useRef<{ undo: CanvasNode[][]; redo: CanvasNode[][] }>({ undo: [], redo: [] })
   const [, refreshHistory] = useState(0)
 
@@ -248,6 +311,8 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
   useEffect(() => {
     history.current = { undo: [], redo: [] }
     setComposerRefNodeIds([])
+    setComposerOriginRefOverride(null)
+    autoPromptRef.current = null
     setPendingTarget(null)
     setWiringDraft(null)
     setWiringPickMode(false)
@@ -265,6 +330,65 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
       return filtered
     })
   }, [nodes])
+
+  const clearAutoLoadedPrompt = useCallback(() => {
+    const tracked = autoPromptRef.current
+    if (tracked && composerPromptRef.current === tracked.text) {
+      setComposerPrompt('')
+    }
+    autoPromptRef.current = null
+  }, [])
+
+  const inspectedGeneratedNode = useMemo(() => {
+    if (composerRefNodeIds.length > 0 || selected.length !== 1) return null
+    const target = nodes.find((node) => node.id === selected[0])
+    if (!target || target.groupCollapsed) return null
+    return isGeneratedCanvasNode(target, tasks) ? target : null
+  }, [composerRefNodeIds.length, nodes, selected, tasks])
+
+  const inspectedOriginRefs = useMemo(() => {
+    if (!inspectedGeneratedNode) {
+      return { canvasSourceIds: [] as string[], extraImageIds: [] as string[] }
+    }
+    if (composerOriginRefOverride?.forNodeId === inspectedGeneratedNode.id) {
+      const existingIds = new Set(nodes.filter((n) => n.type !== 'generation' && !n.groupCollapsed).map((n) => n.id))
+      return {
+        canvasSourceIds: composerOriginRefOverride.canvasIds.filter((id) => existingIds.has(id)),
+        extraImageIds: composerOriginRefOverride.extraImageIds,
+      }
+    }
+    return resolveNodeOriginRefs(inspectedGeneratedNode, nodes, tasks)
+  }, [composerOriginRefOverride, inspectedGeneratedNode, nodes, tasks])
+
+  const inspectedGeneration = useMemo(() => {
+    if (composerRefNodeIds.length > 0 || selected.length !== 1) return null
+    const target = nodes.find((node) => node.id === selected[0])
+    if (!target) return null
+    return resolveNodeGenerationInfo(target, nodes, tasks)
+  }, [composerRefNodeIds.length, nodes, selected, tasks])
+
+  useEffect(() => {
+    if (composerRefNodeIds.length === 0 && inspectedGeneratedNode) {
+      const genPrompt = inspectedGeneration?.prompt || ''
+      if (autoPromptRef.current?.nodeId !== inspectedGeneratedNode.id) {
+        const cur = composerPromptRef.current
+        if (!cur.trim() || cur === autoPromptRef.current?.text) {
+          setComposerPrompt(genPrompt)
+          autoPromptRef.current = { nodeId: inspectedGeneratedNode.id, text: genPrompt }
+        }
+      }
+      return
+    }
+    if (!inspectedGeneratedNode) {
+      if (composerOriginRefOverride) setComposerOriginRefOverride(null)
+      if (autoPromptRef.current) {
+        if (composerPromptRef.current === autoPromptRef.current.text) {
+          setComposerPrompt('')
+        }
+        autoPromptRef.current = null
+      }
+    }
+  }, [composerOriginRefOverride, composerRefNodeIds.length, inspectedGeneratedNode, inspectedGeneration?.prompt])
 
   const checkpoint = useCallback(() => {
     history.current.undo.push(snapshotCanvasNodes(useStore.getState().canvasNodes))
@@ -527,6 +651,27 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
     }
   }, [])
 
+  const deriveFromNode = useCallback(
+    (nodeId: string) => {
+      const state = useStore.getState()
+      const target = state.canvasNodes.find((item) => item.id === nodeId)
+      if (!target || target.type === 'generation') return
+      setPortMenu(null)
+      setMenu(null)
+      clearAutoLoadedPrompt()
+      setComposerOriginRefOverride(null)
+      const nextRefs = [nodeId]
+      const sz = computeSizeFromRatioParam(composerSize, 260)
+      setComposerRefNodeIds(nextRefs)
+      const nextRect = computePendingTargetRect(nextRefs, state.canvasNodes, sz)
+      setPendingTarget(nextRect)
+      ensureRectVisible(nextRect)
+      setComposerExpanded(true)
+      setComposerFocusSignal((n) => n + 1)
+    },
+    [clearAutoLoadedPrompt, composerSize, computePendingTargetRect, ensureRectVisible],
+  )
+
   const toggleComposerRef = useCallback(
     (nodeId: string) => {
       const state = useStore.getState()
@@ -534,16 +679,27 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
       if (!target || target.type === 'generation') return
       setPortMenu(null)
       setMenu(null)
+      if (composerRefNodeIds.length === 0 && inspectedGeneratedNode?.id === nodeId) {
+        deriveFromNode(nodeId)
+        return
+      }
       const sz = computeSizeFromRatioParam(composerSize, 260)
       setComposerRefNodeIds((prev) => {
-        const wasOnlyViaSelection = prev.length === 0 && state.canvasSelectedNodeIds.includes(nodeId)
+        const wasOnlyViaSelection =
+          prev.length === 0 &&
+          !inspectedGeneratedNode &&
+          state.canvasSelectedNodeIds.includes(nodeId)
         let next: string[]
         if (prev.length === 0) {
           if (wasOnlyViaSelection) {
             next = state.canvasSelectedNodeIds.filter((id) => id !== nodeId)
             state.setCanvasSelectedNodeIds(next)
           } else {
-            const seed = state.canvasSelectedNodeIds.length === 1 ? state.canvasSelectedNodeIds : []
+            const seed = inspectedGeneratedNode
+              ? inspectedOriginRefs.canvasSourceIds
+              : state.canvasSelectedNodeIds.length === 1
+                ? state.canvasSelectedNodeIds
+                : []
             next = mergeCanvasRefIds(prev, seed, [nodeId], state.canvasNodes, state.tasks)
           }
         } else if (prev.includes(nodeId)) {
@@ -568,13 +724,23 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
         return next
       })
     },
-    [composerSize, computePendingTargetRect, ensureRectVisible],
+    [
+      composerRefNodeIds.length,
+      composerSize,
+      computePendingTargetRect,
+      deriveFromNode,
+      ensureRectVisible,
+      inspectedGeneratedNode,
+      inspectedOriginRefs.canvasSourceIds,
+    ],
   )
 
   const pinSelectedAsWorkflow = useCallback(() => {
     const state = useStore.getState()
     const nextRefs = mergeCanvasRefIds([], state.canvasSelectedNodeIds, [], state.canvasNodes, state.tasks)
     if (!nextRefs.length) return
+    clearAutoLoadedPrompt()
+    setComposerOriginRefOverride(null)
     const sz = computeSizeFromRatioParam(composerSize, 260)
     setComposerRefNodeIds(nextRefs)
     const nextRect = computePendingTargetRect(nextRefs, state.canvasNodes, sz)
@@ -582,14 +748,16 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
     ensureRectVisible(nextRect)
     setComposerExpanded(true)
     setComposerFocusSignal((n) => n + 1)
-  }, [composerSize, computePendingTargetRect, ensureRectVisible])
+  }, [clearAutoLoadedPrompt, composerSize, computePendingTargetRect, ensureRectVisible])
 
   const clearComposerRefs = useCallback(() => {
     setComposerRefNodeIds([])
+    setComposerOriginRefOverride(null)
+    clearAutoLoadedPrompt()
     setPendingTarget(null)
     setWiringPickMode(false)
     useStore.getState().setCanvasSelectedNodeIds([])
-  }, [])
+  }, [clearAutoLoadedPrompt])
 
   const addTextNode = useCallback(
     (point?: Point, prompt = '', label = '提示词便签') => {
@@ -630,15 +798,114 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
     setPromptLibraryTarget(null)
   }
 
+  const addCreativeItemToCanvas = async (
+    item: CreativeItem,
+    options?: { ref?: string; includeText?: boolean; signal?: AbortSignal; at?: Point },
+  ) => {
+    const signal = options?.signal ?? new AbortController().signal
+    const refArg = options?.ref || (item.kind === 'asset' ? 'all' : undefined)
+    const shouldAddImages = Boolean(refArg) && (item.kind === 'asset' || item.kind === 'prompt')
+    const shouldAddText = item.kind === 'prompt'
+      ? options?.includeText !== false
+      : Boolean(options?.includeText && item.content.trim())
+
+    let addedNodes: CanvasNode[] = []
+    if (shouldAddImages) {
+      const blobs = await fetchCreativeItemImages(item, refArg, signal)
+      if (signal.aborted) return
+      if (blobs.length > 0) {
+        checkpoint()
+        const anchor = options?.at ?? centerPoint()
+        const existing = useStore.getState().canvasNodes
+        const mappedRole: CanvasAssetRole | undefined = item.kind === 'asset' && item.asset_category
+          ? item.asset_category
+          : undefined
+        for (const blob of blobs) {
+          if (signal.aborted) return
+          const dataUrl = await blobToDataUrl(blob)
+          const imageId = await storeImage(dataUrl, 'upload')
+          cacheImage(imageId, dataUrl)
+          const stored = await getImage(imageId).catch(() => undefined)
+          const size = computeAspectFittedNodeSize(stored?.width, stored?.height, 300, 150)
+          const base = {
+            x: anchor.x - Math.round(size.width / 2),
+            y: anchor.y - Math.round(size.height / 2),
+          }
+          const position = findFreeCanvasRect(base, size, [...existing, ...addedNodes], 24)
+          const assetPrompt = item.content.trim()
+          addedNodes.push({
+            id: createLocalId('canvas-asset'),
+            type: 'image',
+            imageId,
+            label: item.display_title || '视觉资产',
+            ...(assetPrompt ? { prompt: assetPrompt } : {}),
+            ...(mappedRole ? { assetRole: mappedRole } : {}),
+            position,
+            width: size.width,
+            height: size.height,
+            zIndex: Math.max(0, ...existing.map((n) => n.zIndex), ...addedNodes.map((n) => n.zIndex)) + 1,
+          })
+        }
+        if (addedNodes.length > 0 && !signal.aborted) {
+          useStore.setState((state) => ({
+            canvasNodes: [...state.canvasNodes, ...addedNodes],
+            canvasSelectedNodeIds: addedNodes.map((n) => n.id),
+          }))
+          const element = viewport.current
+          if (element && !options?.at) {
+            const minX = Math.min(...addedNodes.map((n) => n.position.x))
+            const minY = Math.min(...addedNodes.map((n) => n.position.y))
+            const maxX = Math.max(...addedNodes.map((n) => n.position.x + n.width))
+            const maxY = Math.max(...addedNodes.map((n) => n.position.y + n.height))
+            const cur = useStore.getState().canvasTransform
+            const scale = Math.min(1.1, Math.max(0.5, cur.scale))
+            useStore.getState().setCanvasTransform({
+              scale,
+              x: element.clientWidth / 2 - ((minX + maxX) / 2) * scale,
+              y: element.clientHeight / 2 - ((minY + maxY) / 2) * scale,
+            })
+          }
+        }
+      }
+    }
+
+    if ((shouldAddText || (item.kind === 'asset' && addedNodes.length === 0)) && item.content.trim()) {
+      setComposerPrompt((current) => (current.trim() ? `${current.trim()}\n${item.content}` : item.content))
+      setComposerExpanded(true)
+      setComposerFocusSignal((n) => n + 1)
+    }
+
+    if (item.kind === 'asset') {
+      useStore.getState().showToast(
+        addedNodes.length > 0
+          ? `已将资产「${item.display_title}」加入画布（${addedNodes.length} 张）`
+          : `已填入「${item.display_title}」到画布创作框`,
+        'success',
+      )
+    } else if (addedNodes.length > 0) {
+      useStore.getState().showToast(`已填入「${item.display_title}」并添加 ${addedNodes.length} 张参考图到画布`, 'success')
+    } else {
+      useStore.getState().showToast(`已填入「${item.display_title}」到画布创作框`, 'success')
+    }
+  }
+
   const appliedCreative = useRef<CanvasCreativeTransfer | null>(null)
   useEffect(() => {
     if (!creativeTransfer || !loaded || creativeTransfer.signal.aborted || appliedCreative.current === creativeTransfer) return
     appliedCreative.current = creativeTransfer
-    setComposerPrompt(creativeTransfer.item.content)
-    setComposerExpanded(true)
-    setComposerFocusSignal((n) => n + 1)
-    useStore.getState().showToast(`已填入「${creativeTransfer.item.display_title}」到画布创作框`, 'success')
-    creativeTransfer.finish()
+    void addCreativeItemToCanvas(creativeTransfer.item, {
+      ref: creativeTransfer.ref,
+      includeText: creativeTransfer.includeText,
+      signal: creativeTransfer.signal,
+    })
+      .catch((error: unknown) => {
+        if (!creativeTransfer.signal.aborted) {
+          useStore.getState().showToast(error instanceof Error ? error.message : '添加到画布失败', 'error')
+        }
+      })
+      .finally(() => {
+        creativeTransfer.finish()
+      })
   }, [creativeTransfer, loaded])
 
   const importFiles = async (files: File[], point?: Point) => {
@@ -695,12 +962,12 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
     }))
   }
 
-  const addHistoryImage = async (taskId: string, imageId: string, outputIndex: number) => {
+  const addHistoryImage = async (taskId: string, imageId: string, outputIndex: number, at?: Point) => {
     checkpoint()
     const stored = await getImage(imageId).catch(() => undefined)
     const size = computeAspectFittedNodeSize(stored?.width, stored?.height, 300, 150)
     const state = useStore.getState()
-    const anchor = centerPoint()
+    const anchor = at ?? centerPoint()
     const position = findFreeCanvasRect(
       { x: anchor.x - Math.round(size.width / 2), y: anchor.y - Math.round(size.height / 2) },
       size,
@@ -708,6 +975,8 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
       24,
     )
     const id = createLocalId('canvas-history')
+    const taskPrompt = state.tasks.find((t) => t.id === taskId)?.prompt?.trim()
+    const lineageIds = resolveCanvasLineageSourceIds({ taskId }, state.canvasNodes, state.tasks)
     state.addCanvasNode({
       id,
       type: 'task',
@@ -715,12 +984,57 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
       imageId,
       outputIndex,
       label: '历史图片',
+      ...(taskPrompt ? { prompt: taskPrompt } : {}),
+      ...(lineageIds.length ? { sourceNodeIds: lineageIds, parentNodeId: lineageIds[0] } : {}),
       position,
       width: size.width,
       height: size.height,
       zIndex: Date.now(),
     })
     state.setCanvasSelectedNodeIds([id])
+  }
+
+  const duplicateCanvasAssetAt = (sourceNodeId: string, at: Point) => {
+    const state = useStore.getState()
+    const source = state.canvasNodes.find((item) => item.id === sourceNodeId)
+    if (!source) return
+    const imageId = getCanvasImageId(source, state.tasks)
+    if (!imageId && !source.imageUrl) {
+      state.showToast('该画布资产尚未生成完成，暂不可拖出副本', 'info')
+      return
+    }
+    checkpoint()
+    const size = { width: source.width, height: source.height }
+    const position = findFreeCanvasRect(
+      { x: Math.round(at.x - size.width / 2), y: Math.round(at.y - size.height / 2) },
+      size,
+      state.canvasNodes,
+      24,
+    )
+    const id = createLocalId('canvas-copy')
+    const resolvedPrompt = resolveNodeGenerationInfo(source, state.canvasNodes, state.tasks)?.prompt
+    const lineageIds = resolveCanvasLineageSourceIds(source, state.canvasNodes, state.tasks).filter(
+      (existingId) => existingId !== id,
+    )
+    state.addCanvasNode({
+      id,
+      type: source.taskId ? 'task' : 'image',
+      ...(imageId ? { imageId } : {}),
+      ...(source.imageUrl ? { imageUrl: source.imageUrl } : {}),
+      ...(source.taskId ? { taskId: source.taskId } : {}),
+      ...(source.completedTaskId ? { completedTaskId: source.completedTaskId } : {}),
+      ...(source.outputIndex !== undefined ? { outputIndex: source.outputIndex } : {}),
+      ...(source.assetRole ? { assetRole: source.assetRole } : {}),
+      ...(source.label ? { label: source.label } : {}),
+      ...(resolvedPrompt ? { prompt: resolvedPrompt } : {}),
+      ...(lineageIds.length ? { sourceNodeIds: lineageIds, parentNodeId: lineageIds[0] } : {}),
+      position,
+      width: size.width,
+      height: size.height,
+      zIndex: Math.max(0, ...state.canvasNodes.map((n) => n.zIndex)) + 1,
+    })
+    state.setCanvasSelectedNodeIds([id])
+    state.showToast('已从画布资产拖出副本', 'success')
   }
 
   // 从画廊 / Agent 点击「发送到画布」导入图片
@@ -791,22 +1105,27 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
       state.showToast('暂无可用的生图配置，请先在设置中配置。', 'error')
       return
     }
+    const isInspecting = composerRefNodeIds.length === 0 && Boolean(inspectedGeneratedNode)
     const targetRefIds = composerRefNodeIds.length > 0
       ? composerRefNodeIds
-      : state.canvasSelectedNodeIds.filter((id) => {
-          const n = state.canvasNodes.find((item) => item.id === id)
-          if (!n) return false
-          if (n.type === 'task' && !n.imageId && state.tasks.some((t) => t.id === n.taskId && t.status === 'running')) {
-            return false
-          }
-          return true
-        })
+      : isInspecting
+        ? inspectedOriginRefs.canvasSourceIds
+        : state.canvasSelectedNodeIds.filter((id) => {
+            const n = state.canvasNodes.find((item) => item.id === id)
+            if (!n) return false
+            if (n.type === 'task' && !n.imageId && state.tasks.some((t) => t.id === n.taskId && t.status === 'running')) {
+              return false
+            }
+            return true
+          })
+    const extraInputImageIds = isInspecting ? inspectedOriginRefs.extraImageIds : []
     setComposerSubmitting(true)
     try {
       const selection = resolveSmartComposerSelection(targetRefIds, state.canvasNodes, state.tasks)
       const input = await buildSmartCanvasInput({
         prompt: composerPrompt,
         selectedIds: targetRefIds,
+        extraInputImageIds,
         nodes: state.canvasNodes,
         tasks: state.tasks,
       })
@@ -851,7 +1170,12 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
         position = { x: pendingTarget.x, y: pendingTarget.y }
       } else {
         let basePos: Point
-        if (refNodes.length > 0) {
+        if (isInspecting && inspectedGeneratedNode) {
+          basePos = {
+            x: inspectedGeneratedNode.position.x + inspectedGeneratedNode.width + 48,
+            y: inspectedGeneratedNode.position.y,
+          }
+        } else if (refNodes.length > 0) {
           const maxRight = Math.max(...refNodes.map((n) => n.position.x + n.width))
           const minTop = Math.min(...refNodes.map((n) => n.position.y))
           basePos = { x: maxRight + 84, y: minTop }
@@ -879,6 +1203,8 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
       }
       latest.addCanvasNode(placeholder)
       latest.setCanvasSelectedNodeIds([])
+      autoPromptRef.current = null
+      setComposerOriginRefOverride(null)
       setPendingTarget(null)
       setComposerRefNodeIds([])
       setWiringPickMode(false)
@@ -899,7 +1225,7 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
       const validSources = (node.sourceNodeIds ?? []).filter((id) =>
         state.canvasNodes.some((item) => item.id === id && item.type !== 'generation' && !item.groupCollapsed),
       )
-      const promptText = (node.prompt || task?.prompt || '').trim()
+      const promptText = resolveNodeGenerationInfo(node, state.canvasNodes, state.tasks)?.prompt || ''
       if (!validSources.length && !promptText) {
         state.showToast('当前图片没有可复用的来源或提示词', 'info')
         return
@@ -1001,6 +1327,7 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
             sourceNodeIds: node.sourceNodeIds,
             completedTaskId: task.id,
             label: `${node.label || '生成结果'} ${extraIndex + 2}`,
+            ...(node.prompt || task.prompt ? { prompt: (node.prompt || task.prompt).trim() } : {}),
             width: node.width,
             height: node.height,
             position: {
@@ -1014,7 +1341,13 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
           canvasNodes: [
             ...state.canvasNodes.map((item) =>
               item.id === node.id
-                ? { ...item, imageId: primaryImageId, outputIndex: 0, completedTaskId: task.id }
+                ? {
+                    ...item,
+                    imageId: primaryImageId,
+                    outputIndex: 0,
+                    completedTaskId: task.id,
+                    ...(!item.prompt && task.prompt ? { prompt: task.prompt.trim() } : {}),
+                  }
                 : item,
             ),
             ...extraOutputs.filter((output) => !state.canvasNodes.some((item) => item.id === output.id)),
@@ -1040,6 +1373,7 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
             sourceNodeIds: node.sourceNodeIds,
             completedTaskId: task.id,
             label: `输出 ${index + 1}`,
+            ...(node.prompt || task.prompt ? { prompt: (node.prompt || task.prompt).trim() } : {}),
             width: 280,
             height: 280,
             position: {
@@ -1194,9 +1528,21 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
         ids = [nodeId]
       }
       state.setCanvasSelectedNodeIds(ids)
-      const positions = state.canvasNodes
-        .filter((node) => ids.includes(node.id) && !node.locked)
-        .map((node) => ({ id: node.id, position: { ...node.position } }))
+      const movingNodes = state.canvasNodes.filter((node) => ids.includes(node.id) && !node.locked)
+      const movingIdSet = new Set(movingNodes.map((node) => node.id))
+      const positions = movingNodes.map((node) => ({ id: node.id, position: { ...node.position } }))
+      const movingBounds: SnapRect | undefined = movingNodes.length
+        ? (() => {
+            const minX = Math.min(...movingNodes.map((n) => n.position.x))
+            const minY = Math.min(...movingNodes.map((n) => n.position.y))
+            const maxX = Math.max(...movingNodes.map((n) => n.position.x + n.width))
+            const maxY = Math.max(...movingNodes.map((n) => n.position.y + n.height))
+            return { x: minX, y: minY, width: maxX - minX, height: maxY - minY }
+          })()
+        : undefined
+      const snapOtherRects: SnapRect[] = state.canvasNodes
+        .filter((n) => !n.groupCollapsed && !movingIdSet.has(n.id))
+        .map((n) => ({ x: n.position.x, y: n.position.y, width: n.width, height: n.height }))
       gesture.current = {
         kind: 'drag',
         start: point,
@@ -1205,13 +1551,15 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
         clickNodeId: !isToggle && ids.length > 1 ? nodeId : undefined,
         positions,
         positionMap: new Map(positions.map((item) => [item.id, item.position])),
+        movingBounds,
+        snapOtherRects,
       }
     } else {
       state.setCanvasSelectedNodeIds([])
-      if (!composerPrompt.trim() && !composerRefNodeIds.length) setComposerExpanded(false)
+      const willKeepPrompt = Boolean(composerPrompt.trim()) && composerPrompt !== autoPromptRef.current?.text
+      if (!willKeepPrompt && !composerRefNodeIds.length) setComposerExpanded(false)
       const from = screenPoint(point)
       gesture.current = { kind: 'box', start: from, origin: point, moved: false }
-      setBox({ from, to: from })
     }
   }
 
@@ -1333,11 +1681,28 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
     } else if (active.kind === 'drag' || active.kind === 'group-drag') {
       if (!active.moved && Math.hypot(point.x - active.origin.x, point.y - active.origin.y) < 3) return
       if (!active.moved) { capture(); checkpoint(); active.moved = true; setInteracting(true); if (active.kind === 'group-drag') suppressGroupClick.current = true }
-      const dx = (point.x - active.start.x) / liveTransformRef.current.scale
-      const dy = (point.y - active.start.y) / liveTransformRef.current.scale
+      const rawDx = (point.x - active.start.x) / liveTransformRef.current.scale
+      const rawDy = (point.y - active.start.y) / liveTransformRef.current.scale
+      const snap =
+        active.kind === 'drag' && active.movingBounds && active.snapOtherRects?.length
+          ? computeSnapGuides(
+              {
+                x: active.movingBounds.x + rawDx,
+                y: active.movingBounds.y + rawDy,
+                width: active.movingBounds.width,
+                height: active.movingBounds.height,
+              },
+              active.snapOtherRects,
+              6 / liveTransformRef.current.scale,
+              event.altKey,
+            )
+          : { dx: 0, dy: 0, guides: [] }
+      const dx = rawDx + snap.dx
+      const dy = rawDy + snap.dy
       const posMap = active.positionMap
       if (!posMap?.size) return
       scheduleDragFrame(() => {
+        setSnapGuides(snap.guides)
         useStore.setState((latest) => ({
           canvasNodes: latest.canvasNodes.map((node) => {
             const origin = posMap.get(node.id)
@@ -1346,8 +1711,12 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
         }))
       })
     } else {
-      capture()
-      setInteracting(true)
+      if (!active.moved && Math.hypot(point.x - active.origin.x, point.y - active.origin.y) < 4) return
+      if (!active.moved) {
+        active.moved = true
+        capture()
+        setInteracting(true)
+      }
       const to = screenPoint(point)
       const boxStart = active.start
       scheduleDragFrame(() => {
@@ -1395,7 +1764,8 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
       useStore.getState().setCanvasSelectedNodeIds([])
       setMenu(null)
       setPortMenu(null)
-      if (!composerPrompt.trim() && !composerRefNodeIds.length) setComposerExpanded(false)
+      const willKeepPrompt = Boolean(composerPrompt.trim()) && composerPrompt !== autoPromptRef.current?.text
+      if (!willKeepPrompt && !composerRefNodeIds.length) setComposerExpanded(false)
     } else if (event.type !== 'pointercancel' && active?.kind === 'wire' && active.wireSourceId) {
       const sourceId = active.wireSourceId
       const state = useStore.getState()
@@ -1422,6 +1792,8 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
           world.y <= pendingTarget.y + pendingTarget.height,
         )
         const sz = computeSizeFromRatioParam(composerSize, 260)
+        clearAutoLoadedPrompt()
+        setComposerOriginRefOverride(null)
         if (hitNode) {
           const shareCurrent = composerRefNodeIds.includes(sourceId) || composerRefNodeIds.includes(hitNode.id)
           const nextRefs = mergeCanvasRefIds(
@@ -1471,6 +1843,7 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
     pointers.current.delete(event.pointerId)
     pinch.current = null
     gesture.current = null
+    setSnapGuides([])
     setInteracting(false)
     setPanningActive(false)
     setBox(null)
@@ -1489,8 +1862,17 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
         return
       }
       event.preventDefault()
-      const next = zoomByDelta(liveTransformRef.current, screenPoint({ x: event.clientX, y: event.clientY }), event.deltaY)
-      liveTransformRef.current = next
+      const cur = liveTransformRef.current
+      const wheelAction = computeWheelGesture(interactionModeRef.current, event)
+      if (wheelAction.kind === 'pan') {
+        liveTransformRef.current = {
+          ...cur,
+          x: cur.x + wheelAction.dx,
+          y: cur.y + wheelAction.dy,
+        }
+      } else {
+        liveTransformRef.current = zoomByDelta(cur, screenPoint({ x: event.clientX, y: event.clientY }), event.deltaY)
+      }
       transformActiveRef.current = true
       element.classList.add('is-wheel-zooming')
       scheduleTransformDom()
@@ -1638,8 +2020,8 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
           const members = nodes.filter((node) => node.groupId === groupId)
           const first = members[0]
           if (!first) return null
-          const x = Math.min(...members.map((node) => node.position.x)) - 18
-          const y = Math.min(...members.map((node) => node.position.y)) - 34
+          const x = Math.min(...members.map((node) => node.position.x)) - 32
+          const y = Math.min(...members.map((node) => node.position.y)) - 56
           return { ...first, id: `canvas-overview-${groupId}`, position: { x, y }, width: 210, height: 62 }
         })
         .filter((node): node is CanvasNode => Boolean(node)),
@@ -1683,13 +2065,7 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
     setViewTransformNow({ ...next, x: next.x + 60, y: next.y + 40 })
   }
 
-  const focusSelected = () => {
-    const state = useStore.getState()
-    const targets = state.canvasNodes.filter((node) => state.canvasSelectedNodeIds.includes(node.id))
-    if (!targets.length) {
-      state.showToast('请先选择要聚焦的节点', 'info')
-      return
-    }
+  const focusNodesList = (targets: CanvasNode[]) => {
     const x = Math.min(...targets.map((node) => node.position.x))
     const y = Math.min(...targets.map((node) => node.position.y))
     const right = Math.max(...targets.map((node) => node.position.x + node.width))
@@ -1705,6 +2081,53 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
       x: element.clientWidth / 2 - ((x + right) / 2) * scale,
       y: element.clientHeight / 2 - ((y + bottom) / 2) * scale - 24,
     })
+  }
+
+  const focusSelected = () => {
+    const state = useStore.getState()
+    const targets = state.canvasNodes.filter((node) => state.canvasSelectedNodeIds.includes(node.id))
+    if (!targets.length) {
+      state.showToast('请先选择要聚焦的节点', 'info')
+      return
+    }
+    focusNodesList(targets)
+  }
+
+  const focusNodeById = (nodeId: string) => {
+    const state = useStore.getState()
+    const target = state.canvasNodes.find((node) => node.id === nodeId)
+    if (!target) return
+    state.setCanvasSelectedNodeIds([nodeId])
+    focusNodesList([target])
+  }
+
+  const tidyArrangeSelected = () => {
+    const state = useStore.getState()
+    const targets = state.canvasNodes.filter((node) => state.canvasSelectedNodeIds.includes(node.id) && !node.locked)
+    if (targets.length < 2) return
+    checkpoint()
+    const nextPositions = computeTidyGridLayout(targets, 24)
+    useStore.setState({
+      canvasNodes: state.canvasNodes.map((node) => {
+        const pos = nextPositions.get(node.id)
+        return pos ? { ...node, position: pos } : node
+      }),
+    })
+    state.showToast('已整齐排列选中节点', 'success')
+  }
+
+  const downloadSelectedNodes = async () => {
+    const state = useStore.getState()
+    const imageIds = state.canvasNodes
+      .filter((node) => state.canvasSelectedNodeIds.includes(node.id))
+      .map((node) => getCanvasImageId(node, state.tasks))
+      .filter((id): id is string => Boolean(id))
+    if (!imageIds.length) {
+      state.showToast('所选节点中没有可下载的图片', 'info')
+      return
+    }
+    const result = await downloadImageIds(imageIds, 'canvas-selection')
+    if (result.failCount) state.showToast(`有 ${result.failCount} 张图片下载失败`, 'error')
   }
 
   const arrange = () => {
@@ -1788,6 +2211,7 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
     const primarySize = !isMetaOnly && primaryStored?.width && primaryStored?.height
       ? computeAspectFittedNodeSize(primaryStored.width, primaryStored.height, 320, 150)
       : { width: source.width, height: source.height }
+    const sourcePrompt = (source.prompt || (source.taskId ? state.tasks.find((t) => t.id === source.taskId)?.prompt : '') || '').trim()
 
     state.updateCanvasNode(nodeId, {
       type: 'image',
@@ -1796,6 +2220,7 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
       taskId: undefined,
       outputIndex: undefined,
       completedTaskId: undefined,
+      ...(sourcePrompt ? { prompt: sourcePrompt } : {}),
       width: primarySize.width,
       height: primarySize.height,
       label:
@@ -1821,6 +2246,7 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
           type: 'image',
           imageId,
           label: `宫格图片 ${index + 2}`,
+          ...(sourcePrompt ? { prompt: sourcePrompt } : {}),
           sourceNodeIds: [nodeId],
           position: { x: source.position.x + (index + 1) * (primarySize.width + 28), y: source.position.y },
           width: size.width,
@@ -1833,6 +2259,8 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
         canvasSelectedNodeIds: [nodeId, ...extraNodes.map((node) => node.id)],
       }))
     } else if (result.maskDataUrl || (result.comments?.length ?? 0) > 0) {
+      clearAutoLoadedPrompt()
+      setComposerOriginRefOverride(null)
       const nextRefs = mergeCanvasRefIds(composerRefNodeIds, state.canvasSelectedNodeIds, [nodeId], state.canvasNodes, state.tasks)
       setComposerRefNodeIds(nextRefs)
       const sz = computeSizeFromRatioParam(composerSize, 260)
@@ -1933,15 +2361,17 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
     () =>
       composerRefNodeIds.length > 0
         ? composerRefNodeIds
-        : selected.filter((id) => {
-            const n = nodes.find((item) => item.id === id)
-            if (!n) return false
-            if (n.type === 'task' && !n.imageId && tasks.some((t) => t.id === n.taskId && t.status === 'running')) {
-              return false
-            }
-            return true
-          }),
-    [composerRefNodeIds, nodes, selected, tasks],
+        : inspectedGeneratedNode
+          ? inspectedOriginRefs.canvasSourceIds
+          : selected.filter((id) => {
+              const n = nodes.find((item) => item.id === id)
+              if (!n) return false
+              if (n.type === 'task' && !n.imageId && tasks.some((t) => t.id === n.taskId && t.status === 'running')) {
+                return false
+              }
+              return true
+            }),
+    [composerRefNodeIds, inspectedGeneratedNode, inspectedOriginRefs.canvasSourceIds, nodes, selected, tasks],
   )
 
   const composerSelection = useMemo(
@@ -2043,10 +2473,10 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
       Array.from(new Set(nodes.map((node) => node.groupId).filter((id): id is string => Boolean(id)))).map(
         (groupId) => {
           const members = nodes.filter((node) => node.groupId === groupId)
-          const x = Math.min(...members.map((node) => node.position.x)) - 16
-          const y = Math.min(...members.map((node) => node.position.y)) - 34
-          const right = Math.max(...members.map((node) => node.position.x + node.width)) + 16
-          const bottom = Math.max(...members.map((node) => node.position.y + node.height)) + 16
+          const x = Math.min(...members.map((node) => node.position.x)) - 32
+          const y = Math.min(...members.map((node) => node.position.y)) - 56
+          const right = Math.max(...members.map((node) => node.position.x + node.width)) + 32
+          const bottom = Math.max(...members.map((node) => node.position.y + node.height)) + 32
           return {
             groupId,
             name: members.find((node) => node.groupName)?.groupName || '未命名分组',
@@ -2167,6 +2597,18 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
   const viewRight = (viewportSize.width - transform.x) / transform.scale + 120
   const viewBottom = (viewportSize.height - transform.y) / transform.scale + 120
 
+  const canvasAssetCount = useMemo(
+    () => nodes.filter((node) => node.type !== 'text' && node.type !== 'generation').length,
+    [nodes],
+  )
+  const selectedHasDownloadable = useMemo(
+    () => selected.some((id) => {
+      const node = nodeById.get(id)
+      return Boolean(node && getCanvasImageId(node, tasks))
+    }),
+    [nodeById, selected, tasks],
+  )
+
   return (
     <div
       ref={viewport}
@@ -2176,11 +2618,34 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
       onPointerMove={pointerMove}
       onPointerUp={pointerUp}
       onPointerCancel={pointerUp}
+      onDoubleClick={(event) => {
+        if (!loaded) return
+        if ((event.target as Element).closest('[data-canvas-ui], [data-canvas-node], .canvas-group-frame, .canvas-pending-target, button, input, textarea, select')) {
+          return
+        }
+        const worldPoint = screenToWorld(screenPoint({ x: event.clientX, y: event.clientY }), liveTransformRef.current)
+        const sz = computeSizeFromRatioParam(composerSize, 260)
+        const dropRect = findFreeCanvasRect(
+          { x: Math.round(worldPoint.x - sz.width / 2), y: Math.round(worldPoint.y - sz.height / 2) },
+          sz,
+          useStore.getState().canvasNodes,
+          24,
+        )
+        setPendingTarget({ x: dropRect.x, y: dropRect.y, width: sz.width, height: sz.height })
+        setComposerExpanded(true)
+        setComposerFocusSignal((n) => n + 1)
+      }}
       onContextMenu={(event) => {
         if (!(event.target as Element).closest('[data-canvas-ui],input,textarea,select')) openMenu(event)
       }}
       onDragOver={(event) => {
-        if (loaded && event.dataTransfer.types.includes('Files')) {
+        if (!loaded) return
+        if (event.dataTransfer.types.includes(CANVAS_LIBRARY_DRAG_MIME)) {
+          event.preventDefault()
+          event.dataTransfer.dropEffect = 'copy'
+          return
+        }
+        if (event.dataTransfer.types.includes('Files')) {
           event.preventDefault()
           setDropActive(true)
         }
@@ -2191,11 +2656,24 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
       onDrop={(event) => {
         event.preventDefault()
         setDropActive(false)
-        if (loaded) {
-          void importFiles(
-            Array.from(event.dataTransfer.files),
-            screenToWorld(screenPoint({ x: event.clientX, y: event.clientY }), liveTransformRef.current),
-          )
+        if (!loaded) return
+        const dropWorld = screenToWorld(screenPoint({ x: event.clientX, y: event.clientY }), liveTransformRef.current)
+        const libRaw = event.dataTransfer.getData(CANVAS_LIBRARY_DRAG_MIME)
+        if (libRaw) {
+          const payload = parseCanvasLibraryDragPayload(libRaw)
+          if (payload?.kind === 'history') {
+            void addHistoryImage(payload.taskId, payload.imageId, payload.outputIndex, dropWorld)
+          } else if (payload?.kind === 'creative-asset') {
+            void addCreativeItemToCanvas(payload.item, { ref: 'all', includeText: false, at: dropWorld }).catch((err) => {
+              useStore.getState().showToast(err instanceof Error ? err.message : '加载视觉资产失败', 'error')
+            })
+          } else if (payload?.kind === 'canvas-node') {
+            duplicateCanvasAssetAt(payload.nodeId, dropWorld)
+          }
+          return
+        }
+        if (event.dataTransfer.files.length) {
+          void importFiles(Array.from(event.dataTransfer.files), dropWorld)
         }
       }}
     >
@@ -2216,7 +2694,7 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
         style={{ transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.scale})` }}
       >
         <svg className="canvas-edges">
-          {visibleNodes.flatMap((target) => {
+          {showEdges && visibleNodes.flatMap((target) => {
             const parentIds = target.sourceNodeIds?.length
               ? target.sourceNodeIds
               : target.parentNodeId
@@ -2240,7 +2718,7 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
             })
           })}
 
-          {pendingTarget && activeWorkflowNodes.map((source) => (
+          {showEdges && pendingTarget && activeWorkflowNodes.map((source) => (
             <path
               key={`pending-${source.id}`}
               d={path(
@@ -2257,6 +2735,18 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
               className="canvas-edge is-wiring"
             />
           )}
+
+          {snapGuides.map((guide, index) => (
+            <line
+              key={`snap-${guide.axis}-${index}`}
+              x1={guide.axis === 'x' ? guide.pos : guide.from}
+              y1={guide.axis === 'x' ? guide.from : guide.pos}
+              x2={guide.axis === 'x' ? guide.pos : guide.to}
+              y2={guide.axis === 'x' ? guide.to : guide.pos}
+              className="canvas-snap-guide"
+              vectorEffect="non-scaling-stroke"
+            />
+          ))}
         </svg>
 
         {groupFrames.map((group) => (
@@ -2421,7 +2911,25 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
           selectedImages={composerSelection.imageNodes}
           selectedTextNodes={composerSelection.textNodes}
           hasPinnedRefs={composerRefNodeIds.length > 0 || Boolean(pendingTarget)}
+          isInspectingGenerated={Boolean(inspectedGeneratedNode)}
+          extraOriginRefImageIds={inspectedGeneratedNode ? inspectedOriginRefs.extraImageIds : []}
+          onRemoveExtraRefImageId={(imageId) => {
+            if (!inspectedGeneratedNode) return
+            setComposerOriginRefOverride({
+              forNodeId: inspectedGeneratedNode.id,
+              canvasIds: inspectedOriginRefs.canvasSourceIds,
+              extraImageIds: inspectedOriginRefs.extraImageIds.filter((id) => id !== imageId),
+            })
+          }}
           onDeselectNode={(nodeId) => {
+            if (inspectedGeneratedNode && composerRefNodeIds.length === 0) {
+              setComposerOriginRefOverride({
+                forNodeId: inspectedGeneratedNode.id,
+                canvasIds: inspectedOriginRefs.canvasSourceIds.filter((id) => id !== nodeId),
+                extraImageIds: inspectedOriginRefs.extraImageIds,
+              })
+              return
+            }
             setComposerRefNodeIds((prev) => {
               const next = prev.filter((id) => id !== nodeId)
               if (next.length === 0) setPendingTarget(null)
@@ -2435,12 +2943,19 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
           onClearRefs={clearComposerRefs}
           onStartPickRef={() => {
             const state = useStore.getState()
-            if (!composerRefNodeIds.length && state.canvasSelectedNodeIds.length === 1) {
-              const seeded = mergeCanvasRefIds([], state.canvasSelectedNodeIds, [], state.canvasNodes, state.tasks)
-              if (seeded.length) {
-                setComposerRefNodeIds(seeded)
-                const sz = computeSizeFromRatioParam(composerSize, 260)
-                setPendingTarget((cur) => cur ?? computePendingTargetRect(seeded, state.canvasNodes, sz))
+            if (!composerRefNodeIds.length) {
+              const seedIds = inspectedGeneratedNode
+                ? inspectedOriginRefs.canvasSourceIds
+                : state.canvasSelectedNodeIds.length === 1
+                  ? state.canvasSelectedNodeIds
+                  : []
+              if (seedIds.length) {
+                const seeded = mergeCanvasRefIds([], seedIds, [], state.canvasNodes, state.tasks)
+                if (seeded.length) {
+                  setComposerRefNodeIds(seeded)
+                  const sz = computeSizeFromRatioParam(composerSize, 260)
+                  setPendingTarget((cur) => cur ?? computePendingTargetRect(seeded, state.canvasNodes, sz))
+                }
               }
             }
             setWiringPickMode((open) => !open)
@@ -2489,16 +3004,72 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
           }}
           hasNodes={nodes.length > 0}
           focusSignal={composerFocusSignal}
+          inspectedGeneration={inspectedGeneration}
+          onCopyInspectedPrompt={(text) => {
+            void copyTextToClipboard(text).then((ok) => {
+              useStore.getState().showToast(ok ? '已复制生成提示词' : '复制失败，请手动选中复制', ok ? 'success' : 'error')
+            })
+          }}
+          onUseInspectedPrompt={(text) => {
+            if (inspectedGeneratedNode) {
+              setComposerPrompt(text)
+              autoPromptRef.current = { nodeId: inspectedGeneratedNode.id, text }
+            } else {
+              setComposerPrompt((current) => {
+                const trimmed = current.trim()
+                if (!trimmed) return text
+                return trimmed.includes(text) ? current : `${trimmed}\n${text}`
+              })
+            }
+            setComposerExpanded(true)
+            setComposerFocusSignal((n) => n + 1)
+          }}
+          onDropCanvasNodeRef={(nodeId) => {
+            const state = useStore.getState()
+            const target = state.canvasNodes.find((n) => n.id === nodeId)
+            if (!target) return
+            const base = composerRefNodeIds.length > 0
+              ? composerRefNodeIds
+              : inspectedGeneratedNode
+                ? inspectedOriginRefs.canvasSourceIds
+                : state.canvasSelectedNodeIds
+            if (base.includes(nodeId)) {
+              state.showToast('该图片已在当前参考列表中', 'info')
+              return
+            }
+            const nextRefs = mergeCanvasRefIds(base, [], [nodeId], state.canvasNodes, state.tasks)
+            setComposerRefNodeIds(nextRefs)
+            setComposerExpanded(true)
+            setComposerFocusSignal((n) => n + 1)
+            state.showToast('已将该画布资产加入参考图', 'success')
+          }}
         />
       )}
 
-      {/* 左上角画布工程面板（状态同行胶囊） */}
+      {/* 左上角画布工程面板与资产管理入口（即梦风格同行胶囊） */}
       <div className="canvas-project" data-canvas-ui>
         <div className="canvas-project-row">
           <button className="canvas-project-trigger" type="button" popoverTarget="canvas-project-panel" disabled={!loaded}>
             <span className="truncate">{projectName || '未命名画布'}</span>
             <span aria-hidden="true" className="canvas-project-chevron" />
           </button>
+          <button
+            type="button"
+            className={`canvas-asset-manager-btn ${libraryOpen ? 'active' : ''}`.trim()}
+            aria-label="资产管理"
+            aria-pressed={libraryOpen}
+            title="打开画布资产与共享素材库"
+            disabled={!loaded}
+            onClick={() => {
+              setLibraryOpen((open) => !open)
+              setPromptLibraryOpen(false)
+            }}
+          >
+            <CanvasIcon name="grid" size={14} />
+            <span>资产管理</span>
+            {canvasAssetCount > 0 && <span className="canvas-asset-count">{canvasAssetCount}</span>}
+          </button>
+          <span className="canvas-project-meta">节点 {nodes.length}</span>
           {status && <span className="canvas-project-status" role="status">{status}</span>}
         </div>
         <div id="canvas-project-panel" className="canvas-project-panel" popover="auto" aria-label="画布工程">
@@ -2555,15 +3126,15 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
       {!nodes.length && loaded && (
         <div className="canvas-welcome">
           <h2 className="studio-empty-title">无限创作画布</h2>
-          <p className="studio-empty-description">拖入图片或直接描述生图；从图片右侧 + 拖线可融合多图工作流。</p>
+          <p className="studio-empty-description">拖入图片或双击画布空白处直接生成；滚轮滑动、Ctrl+滚轮缩放，中键或 Space 拖动画布，左键框选多图。</p>
           <div className="canvas-welcome-actions" data-canvas-ui>
             <button type="button" onClick={() => uploadInput.current?.click()}>
               <CanvasIcon name="image" size={16} />
               <span>上传参考图</span>
             </button>
             <button type="button" className="is-secondary" onClick={() => { setLibraryOpen(true); setPromptLibraryOpen(false) }}>
-              <CanvasIcon name="library" size={16} />
-              <span>从素材库挑选</span>
+              <CanvasIcon name="grid" size={16} />
+              <span>打开资产管理</span>
             </button>
           </div>
         </div>
@@ -2590,6 +3161,16 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
             <CanvasIcon name="link" size={14} />
             <span>合图参考</span>
           </button>
+          <button title="将选中节点整理为整齐网格" onClick={tidyArrangeSelected}>
+            <CanvasIcon name="align" size={14} />
+            <span>整齐排列</span>
+          </button>
+          {selectedHasDownloadable && (
+            <button title="批量下载选中图片" onClick={() => void downloadSelectedNodes()}>
+              <CanvasIcon name="download" size={14} />
+              <span>批量下载</span>
+            </button>
+          )}
           <button title="聚焦选中节点" onClick={focusSelected}>
             <CanvasIcon name="focus" size={14} />
             <span>聚焦</span>
@@ -2619,27 +3200,27 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
         </div>
       )}
 
-      {/* 左侧竖向极简工具条 */}
+      {/* 左侧竖向极简工具条（默认 V 选择，H 平移，与即梦画布对齐） */}
       <nav className="canvas-left-rail" data-canvas-ui aria-label="画布工具">
         <button
           type="button"
-          title="拖动画布平移 (H)"
-          aria-label="平移工具"
-          aria-pressed={tool === 'hand'}
-          className={tool === 'hand' ? 'active' : ''}
-          onClick={() => setTool('hand')}
-        >
-          <CanvasIcon name="hand" size={16} />
-        </button>
-        <button
-          type="button"
-          title="框选多节点 (V / 按住 Shift 拖动空白)"
+          title="选择与框选多节点 (V)"
           aria-label="选择工具"
           aria-pressed={tool === 'select'}
           className={tool === 'select' ? 'active' : ''}
           onClick={() => setTool('select')}
         >
           <CanvasIcon name="select" size={16} />
+        </button>
+        <button
+          type="button"
+          title="拖动画布平移 (H / 中键拖动 / 按住 Space)"
+          aria-label="平移工具"
+          aria-pressed={tool === 'hand'}
+          className={tool === 'hand' ? 'active' : ''}
+          onClick={() => setTool('hand')}
+        >
+          <CanvasIcon name="hand" size={16} />
         </button>
         <i />
         <button type="button" disabled={!loaded} title="上传参考图片（支持拖入 / Ctrl+V 粘贴）" aria-label="上传图片" onClick={() => uploadInput.current?.click()}>
@@ -2648,8 +3229,8 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
         <button
           type="button"
           disabled={!loaded}
-          title="从历史素材库添加图片"
-          aria-label="素材库"
+          title="打开资产管理（画布资产 / 视觉资产 / 画廊历史）"
+          aria-label="资产管理面板"
           aria-pressed={libraryOpen}
           className={libraryOpen ? 'active' : ''}
           onClick={() => {
@@ -2732,6 +3313,21 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
         </button>
         <button
           type="button"
+          aria-label="连接线"
+          title={showEdges ? '隐藏节点连接线' : '显示节点连接线'}
+          aria-pressed={showEdges}
+          className={showEdges ? 'active' : ''}
+          onClick={() => {
+            const next = !showEdges
+            setShowEdges(next)
+            saveCanvasShowEdges(next)
+            useStore.getState().showToast(next ? '已显示节点连接线' : '已隐藏节点连接线', 'info')
+          }}
+        >
+          <CanvasIcon name="link" size={15} />
+        </button>
+        <button
+          type="button"
           aria-label="画布导航"
           title="展开 / 收起小地图导航"
           aria-pressed={minimapOpen}
@@ -2740,12 +3336,50 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
         >
           <CanvasIcon name="map" size={15} />
         </button>
+        <button
+          type="button"
+          className={`canvas-zoom-mode-btn ${interactionMode === 'zoom' ? 'active' : ''}`.trim()}
+          aria-label="切换滚轮滑动或缩放模式"
+          aria-pressed={interactionMode === 'zoom'}
+          title={
+            interactionMode === 'scroll'
+              ? '当前：滚轮上下滑动画布（Shift+滚轮左右，Ctrl/Cmd+滚轮缩放），点击切换为直接滚轮缩放'
+              : '当前：滚轮直接缩放画布，点击切回滚轮上下滑动（Ctrl/Cmd+滚轮缩放）'
+          }
+          onClick={() => {
+            const next: CanvasInteractionMode = interactionMode === 'scroll' ? 'zoom' : 'scroll'
+            setInteractionMode(next)
+            saveCanvasInteractionMode(next)
+            useStore.getState().showToast(
+              next === 'zoom' ? '已切换为滚轮直接缩放模式' : '已切换为滚轮滑动模式（滚轮上下滑，按住 Ctrl+滚轮缩放）',
+              'info',
+            )
+          }}
+        >
+          {interactionMode === 'scroll' ? '滚轮滑动' : '滚轮缩放'}
+        </button>
+        <i />
         <button type="button" aria-label="快捷键帮助" title="快捷键帮助 (?)" onClick={() => setShortcutHelpOpen(true)}>
           <CanvasIcon name="help" size={15} />
         </button>
       </div>
 
-      {libraryOpen && <CanvasLibrary onAdd={(taskId, imageId, outputIndex) => void addHistoryImage(taskId, imageId, outputIndex)} onClose={() => setLibraryOpen(false)} />}
+      {libraryOpen && (
+        <CanvasLibrary
+          onAdd={(taskId, imageId, outputIndex) => void addHistoryImage(taskId, imageId, outputIndex)}
+          onAddCreativeAsset={(item) => void addCreativeItemToCanvas(item, { ref: 'all', includeText: false }).catch((err) => {
+            useStore.getState().showToast(err instanceof Error ? err.message : '加载视觉资产失败', 'error')
+          })}
+          canvasNodes={nodes}
+          selectedNodeIds={selected}
+          activeRefNodeIds={activeRefIds}
+          onFocusNode={focusNodeById}
+          onToggleNodeRef={toggleComposerRef}
+          onDownloadNode={(nodeId) => void download(nodeId)}
+          onRemoveNode={removeSingleNode}
+          onClose={() => setLibraryOpen(false)}
+        />
+      )}
       {promptLibraryOpen && <CanvasPromptLibrary onUse={usePromptFromLibrary} onClose={() => setPromptLibraryOpen(false)} showCreativeLink={isPoolBuild} />}
 
       {box && (
@@ -2772,18 +3406,7 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
           <div className="canvas-menu-title">从「{portMenuNode.label || '素材'}」衍生</div>
           <button
             type="button"
-            onClick={() => {
-              const state = useStore.getState()
-              const nextRefs = [portMenuNode.id]
-              const sz = computeSizeFromRatioParam(composerSize, 260)
-              setComposerRefNodeIds(nextRefs)
-              const nextRect = computePendingTargetRect(nextRefs, state.canvasNodes, sz)
-              setPendingTarget(nextRect)
-              ensureRectVisible(nextRect)
-              setComposerExpanded(true)
-              setComposerFocusSignal((n) => n + 1)
-              setPortMenu(null)
-            }}
+            onClick={() => deriveFromNode(portMenuNode.id)}
           >
             {portMenuNode.type === 'text' ? '基于此便签直接生图' : '基于此图衍生新图'}
           </button>
@@ -2791,6 +3414,8 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
             type="button"
             onClick={() => {
               const state = useStore.getState()
+              clearAutoLoadedPrompt()
+              setComposerOriginRefOverride(null)
               const nextRefs = mergeCanvasRefIds(
                 composerRefNodeIds.includes(portMenuNode.id) ? composerRefNodeIds : [],
                 [],
@@ -2976,12 +3601,16 @@ export default function CanvasWorkspace({ creativeTransfer }: { creativeTransfer
               <button aria-label="关闭快捷键帮助" onClick={() => setShortcutHelpOpen(false)}>×</button>
             </header>
             <div className="canvas-shortcut-grid">
-              <span>左键拖空白 / Space</span><p>拖动画布平移（滚轮以光标为中心缩放）</p>
-              <span>Shift + 拖空白 / V</span><p>拉框多选节点</p>
+              <span>滚轮 / Shift+滚轮</span><p>上下 / 左右滑动浏览画布（右下角可切滚轮缩放）</p>
+              <span>Ctrl / Cmd + 滚轮</span><p>以光标为中心放大 / 缩小画布</p>
+              <span>左键拖空白 / V</span><p>拉框多选节点（点击图片展示生成提示词）</p>
+              <span>中键拖 / Space + 左键</span><p>拖动画布平移（单击右键呼出节点与画布菜单）</p>
+              <span>双击空白处</span><p>在当前位置放置生成框并呼出底部创作栏</p>
+              <span>拖动对齐 / Alt</span><p>自动显示智能对齐参考线（按住 Alt 临时禁用）</p>
+              <span>资产面板拖拽</span><p>画布资产/视觉资产/历史图均可直接拖到画布指定位置</p>
               <span>拖节点右侧 +</span><p>连线融合多图 / 放置下一步生成位</p>
               <span>H / V</span><p>切换平移 / 框选默认工具</p>
               <span>F</span><p>聚焦选中节点</p>
-              <span>Enter</span><p>在底部创作框提交生成</p>
               <span>Ctrl / Cmd + G</span><p>给选中节点分组</p>
               <span>Ctrl / Cmd + Z / Shift+Z</span><p>撤销 / 重做操作</p>
               <span>Delete / Esc</span><p>移除节点 / 取消选中与连线</p>
