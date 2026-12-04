@@ -1,5 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { appendCreativeText, fetchCreativeCover, normalizeCreativeTags, type CreativeItem } from '../../lib/creativeLibrary'
+import { appendCreativeText, blobToDataUrl, fetchCreativeCover, normalizeCreativeTags, type CreativeItem } from '../../lib/creativeLibrary'
+import { storeImage } from '../../lib/db'
+import { cacheImage } from '../../lib/imageCache'
 import { useCreativePresets } from '../../hooks/useCreativePresets'
 import { useStore } from '../../store'
 import { FavoriteIcon } from '../icons'
@@ -23,6 +25,8 @@ function PromptPicker({ onClose }: { onClose: () => void }) {
   const { status, items, retry } = useCreativePresets('prompt')
   const [query, setQuery] = useState('')
   const [selectedTag, setSelectedTag] = useState('')
+  const [includeRefImage, setIncludeRefImage] = useState(false)
+  const [applyingId, setApplyingId] = useState<string | null>(null)
 
   const availableTags = useMemo(() => {
     const counts = new Map<string, { tag: string; count: number }>()
@@ -52,10 +56,31 @@ function PromptPicker({ onClose }: { onClose: () => void }) {
     })
   }, [items, query, selectedTag])
 
-  const applyPrompt = (item: CreativeItem) => {
+  const applyPrompt = async (item: CreativeItem) => {
+    if (applyingId) return
     const state = useStore.getState()
-    state.setPrompt(appendCreativeText(state.prompt, item.content))
-    state.showToast('提示词已加入输入框', 'success')
+    let attached = false
+    if (includeRefImage && item.has_cover) {
+      setApplyingId(item.id)
+      const controller = new AbortController()
+      try {
+        const blob = await fetchCreativeCover(item.id, controller.signal)
+        const dataUrl = await blobToDataUrl(blob)
+        const imageId = await storeImage(dataUrl, 'upload')
+        cacheImage(imageId, dataUrl)
+        useStore.getState().addInputImage({ id: imageId, dataUrl })
+        attached = true
+      } catch {
+        state.showToast('示例参考图加载失败，已仅填入提示词', 'info')
+      } finally {
+        setApplyingId(null)
+      }
+    }
+    const latest = useStore.getState()
+    latest.setPrompt(appendCreativeText(latest.prompt, item.content))
+    if (!includeRefImage || !item.has_cover || attached) {
+      latest.showToast(attached ? '已加入提示词与示例参考图' : '提示词已加入输入框', 'success')
+    }
     dialog.current?.close()
   }
 
@@ -114,7 +139,7 @@ function PromptPicker({ onClose }: { onClose: () => void }) {
       </div>}
       {status === 'ready' && (filteredItems.length ? (
         <div className="grid max-h-[52dvh] grid-cols-2 gap-2 overflow-y-auto pr-0.5 sm:grid-cols-3">
-          {filteredItems.map((item) => <PromptPreviewTile key={item.id} item={item} onSelect={() => applyPrompt(item)} />)}
+          {filteredItems.map((item) => <PromptPreviewTile key={item.id} item={item} disabled={Boolean(applyingId)} onSelect={() => void applyPrompt(item)} />)}
         </div>
       ) : (
         <p className="text-sm text-gray-500 dark:text-gray-400">
@@ -122,14 +147,24 @@ function PromptPicker({ onClose }: { onClose: () => void }) {
         </p>
       ))}
       <div className="flex flex-wrap items-center justify-end gap-2">
-        <CreativeLibraryLink kind="prompt" className="mr-auto text-sm underline underline-offset-4" onNavigate={() => dialog.current?.close()} />
+        <label className="mr-auto inline-flex cursor-pointer items-center gap-1.5 text-xs text-gray-600 dark:text-gray-300 select-none">
+          <input
+            type="checkbox"
+            checked={includeRefImage}
+            disabled={Boolean(applyingId)}
+            onChange={(event) => setIncludeRefImage(event.target.checked)}
+            className="h-3.5 w-3.5 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+          />
+          <span>同时将示例图选作参考图</span>
+        </label>
+        <CreativeLibraryLink kind="prompt" className="text-sm underline underline-offset-4" onNavigate={() => dialog.current?.close()} />
         <button type="button" className="studio-agent-control" onClick={() => dialog.current?.close()}>取消</button>
       </div>
     </div>
   </dialog>
 }
 
-function PromptPreviewTile({ item, onSelect }: { item: CreativeItem; onSelect: () => void }) {
+function PromptPreviewTile({ item, disabled, onSelect }: { item: CreativeItem; disabled?: boolean; onSelect: () => void }) {
   const [src, setSrc] = useState('')
   const tags = normalizeCreativeTags(item.tags)
   useEffect(() => {
@@ -147,8 +182,8 @@ function PromptPreviewTile({ item, onSelect }: { item: CreativeItem; onSelect: (
     }
   }, [item.has_cover, item.id])
   return (
-    <button type="button" aria-label={`使用提示词 ${item.display_title}`} title={item.display_title} onClick={onSelect}
-      className="studio-prompt-preview-tile relative aspect-[3/2] overflow-hidden rounded-xl border text-left transition-colors">
+    <button type="button" disabled={disabled} aria-label={`使用提示词 ${item.display_title}`} title={item.display_title} onClick={onSelect}
+      className="studio-prompt-preview-tile relative aspect-[3/2] overflow-hidden rounded-xl border text-left transition-colors disabled:opacity-60">
       {src ? (
         <>
           <img src={src} alt="" className="size-full object-cover" />

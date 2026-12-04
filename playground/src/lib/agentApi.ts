@@ -190,6 +190,17 @@ export function sanitizeRewrittenPrompt(raw: string): string {
   return text
 }
 
+function extractChatCompletionText(payload: { choices?: Array<{ message?: { content?: unknown } }> }): string {
+  const content = payload.choices?.[0]?.message?.content
+  if (typeof content === 'string') return content
+  if (Array.isArray(content)) {
+    return content
+      .map((item) => (typeof item === 'object' && item && 'text' in item ? String((item as { text?: unknown }).text || '') : ''))
+      .join('')
+  }
+  return ''
+}
+
 /** Text-only fallback for shared OpenAI-compatible providers that expose chat
  * completions but reject the Responses endpoint with 405. */
 export async function callAgentTextCompletionApi(opts: { profile: ApiProfile; prompt: string; signal?: AbortSignal }): Promise<string> {
@@ -200,10 +211,74 @@ export async function callAgentTextCompletionApi(opts: { profile: ApiProfile; pr
   })
   if (!response.ok) throw new Error(await getApiErrorMessage(response))
   const payload = await response.json() as { choices?: Array<{ message?: { content?: unknown } }> }
-  const content = payload.choices?.[0]?.message?.content
-  if (typeof content === 'string') return content
-  if (Array.isArray(content)) return content.map((item) => typeof item === 'object' && item && 'text' in item ? String((item as { text?: unknown }).text || '') : '').join('')
-  return ''
+  return extractChatCompletionText(payload)
+}
+
+export async function callAgentVisionCompletionApi(opts: {
+  profile: ApiProfile
+  prompt: string
+  imageDataUrl: string
+  signal?: AbortSignal
+}): Promise<string> {
+  const { profile, prompt, imageDataUrl, signal } = opts
+  const response = await fetch(businessRequestUrl(profile, 'complete_text'), {
+    method: 'POST',
+    headers: createHeaders(profile),
+    cache: 'no-store',
+    signal,
+    body: JSON.stringify({
+      model: profile.model,
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: prompt },
+            { type: 'image_url', image_url: { url: imageDataUrl } },
+          ],
+        },
+      ],
+      temperature: 0.4,
+    }),
+  })
+  if (!response.ok) throw new Error(await getApiErrorMessage(response))
+  const payload = await response.json() as { choices?: Array<{ message?: { content?: unknown } }> }
+  return extractChatCompletionText(payload)
+}
+
+export async function callAgentImageAnalysisApi(opts: {
+  profile: ApiProfile
+  prompt: string
+  imageDataUrl: string
+  signal?: AbortSignal
+  settings?: AppSettings
+  callResponses?: (options: PromptRewriteResponsesOptions) => Promise<{ text: string }>
+}): Promise<string> {
+  const { profile, prompt, imageDataUrl, signal, settings } = opts
+  if (profile.id.startsWith('shared-') || !settings) {
+    return callAgentVisionCompletionApi({ profile, prompt, imageDataUrl, signal })
+  }
+  try {
+    return await callAgentVisionCompletionApi({ profile, prompt, imageDataUrl, signal })
+  } catch (error) {
+    if (!isMissingTextEndpointError(error)) throw error
+  }
+  const responses = opts.callResponses ?? ((options: PromptRewriteResponsesOptions) => callAgentResponsesApi(options))
+  const result = await responses({
+    settings,
+    profile,
+    params: { ...DEFAULT_PARAMS, n: 1 },
+    input: [
+      {
+        role: 'user',
+        content: [
+          { type: 'input_text', text: prompt },
+          { type: 'input_image', image_url: imageDataUrl },
+        ],
+      },
+    ],
+    ...(signal ? { signal } : {}),
+  })
+  return result.text
 }
 
 function createImageTool(params: TaskParams, profile: ApiProfile, maskDataUrl?: string): Record<string, unknown> {
