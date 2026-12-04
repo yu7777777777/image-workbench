@@ -21,6 +21,7 @@ from services.log_service import (
     LOG_TYPE_ACCOUNT,
     log_service,
 )
+from services.openai_oauth import codex_oauth_client_id, platform_oauth_client_id
 from services.storage.base import StorageBackend
 from utils.helper import anonymize_token
 
@@ -41,8 +42,8 @@ class AccountService:
     _REFRESH_TOKEN_KEEPALIVE_BATCH_SIZE = 3
     _TOKEN_REFRESH_ERROR_BACKOFF_SECONDS = 5 * 60
     _OAUTH_TOKEN_URL = "https://auth.openai.com/oauth/token"
-    _OAUTH_CLIENT_ID = "app_2SKx67EdpoN0G6j64rFvigXD"
-    _CODEX_OAUTH_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
+    _OAUTH_CLIENT_ID = platform_oauth_client_id
+    _CODEX_OAUTH_CLIENT_ID = codex_oauth_client_id
     _OAUTH_USER_AGENT = (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -288,10 +289,14 @@ class AccountService:
         normalized["email"] = normalized.get("email") or None
         normalized["user_id"] = normalized.get("user_id") or None
         normalized["proxy"] = str(normalized.get("proxy") or "").strip()
-        source_type = normalized.get("source_type")
-        if not source_type and str(normalized.get("export_type") or "").strip().lower() == "codex":
+        # The export format can contain credentials issued to either OAuth client.
+        source_type = self._normalize_source_type(normalized.get("source_type"))
+        client_id = self._decode_jwt_payload(access_token).get("client_id")
+        if client_id == self._CODEX_OAUTH_CLIENT_ID:
             source_type = "codex"
-        normalized["source_type"] = self._normalize_source_type(source_type)
+        elif client_id == self._OAUTH_CLIENT_ID and source_type == "codex":
+            source_type = "web"
+        normalized["source_type"] = source_type
         limits_progress = normalized.get("limits_progress")
         normalized["limits_progress"] = limits_progress if isinstance(limits_progress, list) else []
         normalized["default_model_slug"] = normalized.get("default_model_slug") or None
@@ -1396,12 +1401,7 @@ class AccountService:
         # CPA/Codex 导出文件里的 `type=codex` 是导出格式，不是号池套餐类型。
         if str(payload.get("type") or "").strip().lower() == "codex":
             payload["export_type"] = "codex"
-            if not payload.get("source_type"):
-                payload["source_type"] = "codex"
             payload.pop("type", None)
-        if str(payload.get("export_type") or "").strip().lower() == "codex":
-            if not payload.get("source_type"):
-                payload["source_type"] = "codex"
         if payload.get("plan_type") and not payload.get("type"):
             payload["type"] = str(payload.get("plan_type") or "").strip()
         return payload
@@ -2021,6 +2021,7 @@ class AccountService:
             )
             item = {
                 "type": str(account.get("export_type") or "codex"),
+                "source_type": self._normalize_source_type(account.get("source_type")),
                 "email": email,
                 "account_id": account_id,
                 "access_token": access_token,
