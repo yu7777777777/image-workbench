@@ -986,6 +986,7 @@ def stream_text_deltas(
     emitted = False
     upload_limit_retries = 0
     auth_retries = 0
+    bootstrap_retries = 0
     while True:
         if token and token in attempted_tokens:
             raise RuntimeError("no available text account")
@@ -1027,6 +1028,30 @@ def stream_text_deltas(
                         continue
                 raise ImageGenerationError(UPLOAD_LIMIT_MESSAGE, status_code=429,
                                            error_type="rate_limit_error", code="file_upload_limit") from exc
+            if (
+                not emitted
+                and isinstance(exc, UpstreamHTTPError)
+                and getattr(exc, "context", "") == "bootstrap"
+                and getattr(exc, "status_code", 0) in {403, 429, 503}
+            ):
+                bootstrap_retries += 1
+                if bootstrap_retries <= 2:
+                    try:
+                        next_token = account_service.get_text_access_token(
+                            excluded_tokens=set(attempted_tokens),
+                            model=request.model,
+                        )
+                    except Exception:
+                        next_token = ""
+                    if next_token and next_token not in attempted_tokens:
+                        logger.warning({
+                            "event": "text_bootstrap_challenge_retry",
+                            "retry_count": bootstrap_retries,
+                            "status": getattr(exc, "status_code", 0),
+                            "model": request.model,
+                        })
+                        token = next_token
+                        continue
             expired = "token_expired" in error_message.lower() or "authentication token is expired" in error_message.lower()
             if not emitted and (is_token_invalid_error(error_message) or expired):
                 auth_retries += 1
@@ -1076,6 +1101,7 @@ def stream_text_items(
     emitted = False
     upload_limit_retries = 0
     auth_retries = 0
+    bootstrap_retries = 0
     while True:
         if token and token in attempted_tokens:
             raise RuntimeError("no available text account")
@@ -1126,6 +1152,35 @@ def stream_text_items(
                         continue
                 raise ImageGenerationError(UPLOAD_LIMIT_MESSAGE, status_code=429,
                                            error_type="rate_limit_error", code="file_upload_limit") from exc
+            if (
+                not emitted
+                and isinstance(exc, UpstreamHTTPError)
+                and getattr(exc, "context", "") == "bootstrap"
+                and getattr(exc, "status_code", 0) in {403, 429, 503}
+            ):
+                bootstrap_retries += 1
+                if bootstrap_retries <= 2:
+                    try:
+                        next_token = account_service.get_text_access_token(
+                            excluded_tokens=set(attempted_tokens),
+                            model=request.model,
+                        )
+                    except Exception:
+                        next_token = ""
+                    if next_token and next_token not in attempted_tokens:
+                        logger.warning({
+                            "event": "text_bootstrap_challenge_retry",
+                            "retry_count": bootstrap_retries,
+                            "status": getattr(exc, "status_code", 0),
+                            "model": request.model,
+                        })
+                        token = next_token
+                        if rich_content is not None:
+                            rich_content.record_status("retrying", "正在切换可用账号重试")
+                            retry_status = rich_content.pop_status()
+                            if retry_status is not None:
+                                yield ("status", retry_status)
+                        continue
             expired = "token_expired" in error_message.lower() or "authentication token is expired" in error_message.lower()
             if not emitted and (is_token_invalid_error(error_message) or expired):
                 auth_retries += 1

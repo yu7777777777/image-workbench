@@ -19,7 +19,17 @@ import { dismissAllTooltips } from '../lib/tooltipDismiss'
 import { downloadImageEntriesAsZip, downloadImageIds, getImageZipEntries } from '../lib/downloadImages'
 import { isAgentTaskPromptPending } from '../lib/taskPromptDisplay'
 import { replaceImageMentionsForApi } from '../lib/promptImageMentions'
-import { getApiProviderLabel } from '../lib/apiProfiles'
+import { getApiProviderLabel, getAgentTextApiProfile } from '../lib/apiProfiles'
+import { isPoolBuild } from '../lib/accountPool'
+import { ASSET_CATEGORY_OPTIONS, type AssetCategory } from '../lib/creativeLibrary'
+import {
+  parseStructuredReverseToAssetDrafts,
+  REVERSE_PROMPT_MODE_OPTIONS,
+  reversePromptFromImage,
+  type AssetDraftMap,
+  type ReversePromptMode,
+} from '../lib/imageReversePrompt'
+import SaveCreativePromptModal, { type SaveCreativeKind } from './SaveCreativePromptModal'
 import { CloseIcon, CodeIcon, CopyIcon, DownloadIcon, EditIcon, LinkIcon, TrashIcon } from './icons'
 
 import ViewportTooltip from './ViewportTooltip'
@@ -33,6 +43,7 @@ export default function DetailModal() {
   const showToast = useStore((s) => s.showToast)
   const openFavoritePicker = useStore((s) => s.openFavoritePicker)
   const sendImageToCanvas = useStore((s) => s.sendImageToCanvas)
+  const setPrompt = useStore((s) => s.setPrompt)
   const settings = useStore((s) => s.settings)
   const dismissedCodexCliPrompts = useStore((s) => s.dismissedCodexCliPrompts)
   const streamPreviewSrc = useStore((s) => detailTaskId ? s.streamPreviews[detailTaskId] || '' : '')
@@ -48,7 +59,19 @@ export default function DetailModal() {
   const [now, setNow] = useState(Date.now())
   const [showRawUrlsModal, setShowRawUrlsModal] = useState(false)
   const [showRawResponseModal, setShowRawResponseModal] = useState(false)
+  const [saveCreativeConfig, setSaveCreativeConfig] = useState<{
+    kind: SaveCreativeKind
+    prompt: string
+    assetCategories?: AssetCategory[]
+    assetDrafts?: AssetDraftMap
+  } | null>(null)
+  const [reversePanelOpen, setReversePanelOpen] = useState(false)
+  const [reverseMode, setReverseMode] = useState<ReversePromptMode>('full')
+  const [reverseLoading, setReverseLoading] = useState(false)
+  const [reverseResult, setReverseResult] = useState('')
+  const [reverseError, setReverseError] = useState('')
   const [streamPreviewLoaded, setStreamPreviewLoaded] = useState(false)
+  const reverseAbortRef = useRef<AbortController | null>(null)
   const modalRef = useRef<HTMLDivElement>(null)
   /**
    * 最近一次非 null 的任务快照。
@@ -58,6 +81,7 @@ export default function DetailModal() {
   const lastTaskRef = useRef<TaskRecord | null>(null)
   const rawUrlsModalRef = useRef<HTMLDivElement>(null)
   const rawResponseModalRef = useRef<HTMLDivElement>(null)
+  const saveCreativeModalRef = useRef<HTMLDivElement>(null)
 
   const rawUrlsBackdropPointerDownRef = useRef(false)
   const rawResponseBackdropPointerDownRef = useRef(false)
@@ -121,12 +145,23 @@ export default function DetailModal() {
   }, [imageIndex, streamPreviewItems.length, task, task?.status])
 
   useCloseOnEscape(Boolean(task), () => setDetailTaskId(null))
-  usePreventBackgroundScroll(Boolean(task), [modalRef, rawUrlsModalRef, rawResponseModalRef])
+  usePreventBackgroundScroll(Boolean(task), [modalRef, rawUrlsModalRef, rawResponseModalRef, saveCreativeModalRef])
 
   // Reset index when task changes
   useEffect(() => {
     setImageIndex(0)
+    setSaveCreativeConfig(null)
+    reverseAbortRef.current?.abort()
+    reverseAbortRef.current = null
+    setReversePanelOpen(false)
+    setReverseLoading(false)
+    setReverseResult('')
+    setReverseError('')
   }, [detailTaskId])
+
+  useEffect(() => () => {
+    reverseAbortRef.current?.abort()
+  }, [])
 
   useEffect(() => {
     if (task?.status !== 'running' && !(task?.status === 'error' && (task.falRecoverable || task.customRecoverable))) return
@@ -225,6 +260,14 @@ export default function DetailModal() {
     return () => {
       cancelled = true
     }
+  }, [currentOutputImageId])
+
+  useEffect(() => {
+    reverseAbortRef.current?.abort()
+    reverseAbortRef.current = null
+    setReverseLoading(false)
+    setReverseResult('')
+    setReverseError('')
   }, [currentOutputImageId])
 
   useEffect(() => {
@@ -948,7 +991,7 @@ export default function DetailModal() {
           </button>
 
           <div data-selectable-text className="flex-1">
-            <div className="flex items-center gap-1.5 mb-2">
+            <div className="flex items-center gap-1.5 mb-2 md:pr-8">
               <h3 className="text-xs font-medium text-gray-400 dark:text-gray-500 uppercase tracking-wider">
                 输入内容
               </h3>
@@ -959,6 +1002,62 @@ export default function DetailModal() {
                   title="复制提示词"
                 >
                   <CopyIcon className="h-4 w-4" />
+                </button>
+              )}
+              {currentOutputImageId && !showPendingPrompt && (
+                <button
+                  type="button"
+                  aria-label="AI 反推提示词"
+                  onClick={() => {
+                    if (reversePanelOpen) {
+                      reverseAbortRef.current?.abort()
+                      setReversePanelOpen(false)
+                      setReverseLoading(false)
+                      return
+                    }
+                    setReversePanelOpen(true)
+                    if (!reverseResult && !reverseLoading) {
+                      void (async () => {
+                        const profile = getAgentTextApiProfile(settings)
+                        if (!profile) {
+                          setReverseError('当前未配置可用的视觉文本模型，请先在设置中配置 Agent 对话模型')
+                          return
+                        }
+                        reverseAbortRef.current?.abort()
+                        const controller = new AbortController()
+                        reverseAbortRef.current = controller
+                        setReverseError('')
+                        setReverseLoading(true)
+                        try {
+                          const dataUrl = currentOutputPreviewSrc || getCachedImage(currentOutputImageId) || (await ensureImageCached(currentOutputImageId))
+                          if (!dataUrl) throw new Error('未能读取当前图片数据')
+                          const reversed = await reversePromptFromImage({
+                            settings,
+                            profile,
+                            dataUrl,
+                            mode: reverseMode,
+                            signal: controller.signal,
+                          })
+                          if (!controller.signal.aborted) setReverseResult(reversed)
+                        } catch (err) {
+                          if (!controller.signal.aborted) {
+                            setReverseError(err instanceof Error ? err.message : 'AI 反推提示词失败')
+                          }
+                        } finally {
+                          if (reverseAbortRef.current === controller) reverseAbortRef.current = null
+                          setReverseLoading(false)
+                        }
+                      })()
+                    }
+                  }}
+                  className={`ml-auto inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-xs font-medium transition ${
+                    reversePanelOpen
+                      ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-200'
+                      : 'bg-amber-50 text-amber-700 hover:bg-amber-100 dark:bg-amber-500/10 dark:text-amber-300 dark:hover:bg-amber-500/20'
+                  }`}
+                  title="根据当前图片反推可复用提示词"
+                >
+                  ✨ 反推
                 </button>
               )}
               {showPromptWarning && (
@@ -985,6 +1084,151 @@ export default function DetailModal() {
               <p className="text-sm text-gray-700 dark:text-gray-300 leading-relaxed whitespace-pre-wrap mb-4">
                 {task.prompt || '(无提示词)'}
               </p>
+            )}
+            {reversePanelOpen && currentOutputImageId && (
+              <div className="mb-4 rounded-xl border border-amber-200/80 bg-amber-50/50 p-3 dark:border-amber-500/20 dark:bg-amber-500/[0.06]">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                  <span className="text-xs font-medium text-amber-800 dark:text-amber-300">
+                    ✨ AI 反推提示词
+                  </span>
+                  <div className="flex items-center gap-1">
+                    {REVERSE_PROMPT_MODE_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        disabled={reverseLoading}
+                        onClick={() => {
+                          setReverseMode(opt.value)
+                          void (async () => {
+                            const profile = getAgentTextApiProfile(settings)
+                            if (!profile) {
+                              setReverseError('当前未配置可用的视觉文本模型，请先在设置中配置 Agent 对话模型')
+                              return
+                            }
+                            reverseAbortRef.current?.abort()
+                            const controller = new AbortController()
+                            reverseAbortRef.current = controller
+                            setReverseError('')
+                            setReverseLoading(true)
+                            try {
+                              const dataUrl = currentOutputPreviewSrc || getCachedImage(currentOutputImageId) || (await ensureImageCached(currentOutputImageId))
+                              if (!dataUrl) throw new Error('未能读取当前图片数据')
+                              const reversed = await reversePromptFromImage({
+                                settings,
+                                profile,
+                                dataUrl,
+                                mode: opt.value,
+                                signal: controller.signal,
+                              })
+                              if (!controller.signal.aborted) setReverseResult(reversed)
+                            } catch (err) {
+                              if (!controller.signal.aborted) {
+                                setReverseError(err instanceof Error ? err.message : 'AI 反推提示词失败')
+                              }
+                            } finally {
+                              if (reverseAbortRef.current === controller) reverseAbortRef.current = null
+                              setReverseLoading(false)
+                            }
+                          })()
+                        }}
+                        title={opt.description}
+                        className={`rounded-md px-2 py-0.5 text-[11px] transition ${
+                          reverseMode === opt.value
+                            ? 'bg-amber-500 text-white font-medium'
+                            : 'bg-white/80 text-gray-600 hover:bg-white dark:bg-white/[0.06] dark:text-gray-300'
+                        }`}
+                      >
+                        {opt.label === '拆解主体·场景' ? '拆解' : opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {reverseLoading && (
+                  <p className="text-xs text-amber-700 dark:text-amber-300">正在分析图片构图、主体与色调…</p>
+                )}
+                {!reverseLoading && reverseError && (
+                  <p role="alert" className="text-xs text-red-600 dark:text-red-400">{reverseError}</p>
+                )}
+                {!reverseLoading && reverseResult && (
+                  <>
+                    <p className="text-xs leading-relaxed text-gray-700 dark:text-gray-200 whitespace-pre-wrap select-text">
+                      {reverseResult}
+                    </p>
+                    <div className="mt-2.5 flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await copyTextToClipboard(reverseResult)
+                            showToast('反推提示词已复制', 'success')
+                          } catch (err) {
+                            showToast(getClipboardFailureMessage('复制失败', err), 'error')
+                          }
+                        }}
+                        className="rounded-lg bg-white px-2.5 py-1 text-[11px] font-medium text-gray-700 shadow-xs hover:bg-gray-50 dark:bg-white/[0.08] dark:text-gray-200"
+                      >
+                        复制
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPrompt?.(reverseResult)
+                          setDetailTaskId(null)
+                          showToast('已将反推提示词填入输入框', 'success')
+                        }}
+                        className="rounded-lg bg-blue-50 px-2.5 py-1 text-[11px] font-medium text-blue-600 hover:bg-blue-100 dark:bg-blue-500/15 dark:text-blue-300"
+                      >
+                        填入输入框
+                      </button>
+                      {isPoolBuild && (() => {
+                        const parsedDrafts = parseStructuredReverseToAssetDrafts(reverseResult)
+                        const matchedCategories = ASSET_CATEGORY_OPTIONS
+                          .map((opt) => opt.value)
+                          .filter((cat) => Boolean(parsedDrafts[cat]?.content))
+                        const canBatchSplit = matchedCategories.length >= 2
+                        return (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setSaveCreativeConfig({ kind: 'prompt', prompt: reverseResult })}
+                              className="rounded-lg bg-sky-50 px-2.5 py-1 text-[11px] font-medium text-sky-600 hover:bg-sky-100 dark:bg-sky-500/15 dark:text-sky-300"
+                            >
+                              存为提示词
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (canBatchSplit) {
+                                  setSaveCreativeConfig({
+                                    kind: 'asset',
+                                    prompt: reverseResult,
+                                    assetCategories: matchedCategories,
+                                    assetDrafts: parsedDrafts,
+                                  })
+                                  return
+                                }
+                                if (reverseMode === 'style') {
+                                  setSaveCreativeConfig({
+                                    kind: 'asset',
+                                    prompt: reverseResult,
+                                    assetCategories: ['style'],
+                                    assetDrafts: { style: { title: '', content: reverseResult } },
+                                  })
+                                  return
+                                }
+                                setSaveCreativeConfig({ kind: 'asset', prompt: reverseResult })
+                              }}
+                              className="rounded-lg bg-emerald-50 px-2.5 py-1 text-[11px] font-medium text-emerald-600 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300"
+                            >
+                              {canBatchSplit ? `拆存为 ${matchedCategories.length} 项资产` : '存为资产'}
+                            </button>
+                          </>
+                        )
+                      })()}
+                    </div>
+                  </>
+                )}
+              </div>
             )}
             {showRevisedPrompt && currentRevisedPrompt && (
               <div className="mb-4">
@@ -1202,6 +1446,23 @@ export default function DetailModal() {
               </svg>
               发送到画布
             </button>
+            {isPoolBuild && (
+              <button
+                type="button"
+                onClick={() => {
+                  dismissAllTooltips()
+                  setSaveCreativeConfig({ kind: 'prompt', prompt: task.prompt || '' })
+                }}
+                disabled={showPendingPrompt}
+                title="存为生图提示词或视觉资产"
+                className="col-span-2 sm:flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-sky-50 dark:bg-sky-500/10 text-sky-600 dark:text-sky-400 hover:bg-sky-100 dark:hover:bg-sky-500/20 disabled:opacity-40 disabled:cursor-not-allowed transition text-sm font-medium whitespace-nowrap"
+              >
+                <svg className="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 5a2 2 0 012-2h6m4 0v6m3-3h-6M5 5v16l7-4 7 4V11" />
+                </svg>
+                存入广场
+              </button>
+            )}
             <button
               onClick={handleDelete}
               className="col-span-2 sm:flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-red-50 dark:bg-red-500/10 text-red-600 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-500/20 transition text-sm font-medium whitespace-nowrap"
@@ -1356,6 +1617,31 @@ export default function DetailModal() {
             </div>
           </div>
         </div>
+      )}
+
+      {saveCreativeConfig && (
+        <SaveCreativePromptModal
+          initialPrompt={saveCreativeConfig.prompt}
+          initialKind={saveCreativeConfig.kind}
+          initialAssetCategories={saveCreativeConfig.assetCategories}
+          initialAssetDrafts={saveCreativeConfig.assetDrafts}
+          outputImageIds={task.outputImages}
+          currentOutputImageId={currentOutputImageId}
+          imageSrcs={outputPreviewSrcs}
+          modalRef={saveCreativeModalRef}
+          onClose={() => setSaveCreativeConfig(null)}
+          onSaved={({ kind, items, favoriteWarning }) => {
+            setSaveCreativeConfig(null)
+            const savedCount = items?.length || 1
+            const targetLabel = kind === 'asset'
+              ? (savedCount > 1 ? `${savedCount} 项「视觉资产」` : '「视觉资产」')
+              : '「生图提示词」'
+            showToast(
+              favoriteWarning ? `已存入${targetLabel}，但自动收藏失败` : `已存入${targetLabel}`,
+              favoriteWarning ? 'info' : 'success',
+            )
+          }}
+        />
       )}
     </div>
   )

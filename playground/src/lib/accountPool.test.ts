@@ -188,11 +188,33 @@ describe('account pool integration', () => {
     const headers = { Authorization: `Bearer ${POOL_KEY}` }
     const list = '/api/creative?kind=style'
     const detail = '/api/creative/1a274a44-c633-4494-9599-cc37da5fd638'
+    const example = `${detail}/examples/2b385b55-d744-45a5-86aa-dd48eb6fe749`
     await request(list, { headers })
     await request(detail, { headers })
+    await request(example, { headers })
+    expect(fetcher.mock.calls.map(([, init]) => new Headers(init.headers).get('Authorization')))
+      .toEqual(['Bearer session-secret', 'Bearer session-secret', 'Bearer session-secret'])
+    await expect(request(detail, { headers, method: 'PUT' })).rejects.toThrow('本站登录凭据')
+    await expect(request(example, { headers, method: 'DELETE' })).rejects.toThrow('本站登录凭据')
+    expect(fetcher).toHaveBeenCalledTimes(3)
+  })
+
+  it('authorizes creative prompt creation and favorite updates without allowing arbitrary item edits or deletes', async () => {
+    const fetcher = vi.fn().mockResolvedValue(new Response('{}'))
+    const request = poolFetch(fetcher, 'https://pool.example', () => 'session-secret')
+    const headers = { Authorization: `Bearer ${POOL_KEY}` }
+    const itemId = '1a274a44-c633-4494-9599-cc37da5fd638'
+    await request('/api/creative', { method: 'POST', headers })
+    await request(`/api/creative/${itemId}/favorite`, { method: 'PUT', headers })
     expect(fetcher.mock.calls.map(([, init]) => new Headers(init.headers).get('Authorization')))
       .toEqual(['Bearer session-secret', 'Bearer session-secret'])
-    await expect(request(detail, { headers, method: 'PUT' })).rejects.toThrow('本站登录凭据')
+    for (const [url, method] of [
+      [`/api/creative/${itemId}`, 'PUT'],
+      [`/api/creative/${itemId}`, 'DELETE'],
+      ['/api/creative', 'DELETE'],
+    ]) {
+      await expect(request(url, { method, headers })).rejects.toThrow('本站登录凭据')
+    }
     expect(fetcher).toHaveBeenCalledTimes(2)
   })
 

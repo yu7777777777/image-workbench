@@ -76,21 +76,21 @@ export default function InputBatchBars({
 }) {
   if (showFavoriteCollectionBatchBar) {
     return (
-      <div className="flex justify-center mb-3">
-        <div className="bg-white/90 dark:bg-gray-800/90 backdrop-blur shadow-[0_8px_30px_rgb(0,0,0,0.12)] dark:shadow-lg rounded-full flex items-center p-1 border border-gray-200/50 dark:border-white/10 pointer-events-auto">
+      <div className="flex justify-center mb-3" data-no-drag-select="true">
+        <div className="bg-white dark:bg-[#1f2024] shadow-[0_12px_32px_rgba(15,23,42,0.22)] dark:shadow-[0_12px_32px_rgba(0,0,0,0.48)] rounded-full flex items-center gap-0.5 px-2 py-1 border border-slate-200 dark:border-white/15 ring-1 ring-slate-900/[0.06] dark:ring-white/10 pointer-events-auto">
           <BatchActionButton
             onClick={clearFavoriteCollectionSelection}
-            className="p-2 text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white transition-colors"
+            className="p-2 rounded-full text-slate-600 dark:text-gray-300 hover:bg-slate-100 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-white transition-colors"
             tooltip="取消选择"
           >
             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
             </svg>
           </BatchActionButton>
-          <div className="w-px h-5 bg-gray-200 dark:bg-white/20 mx-1"></div>
+          <div className="w-px h-5 bg-slate-200 dark:bg-white/15 mx-0.5"></div>
           <BatchActionButton
             onClick={onSelectAllVisibleFavoriteCollections}
-            className="p-2 text-blue-500 dark:text-blue-400 hover:text-blue-600 dark:hover:text-blue-300 transition-colors"
+            className="p-2 rounded-full text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-500/15 hover:text-blue-700 dark:hover:text-blue-300 transition-colors"
             tooltip="全选收藏夹"
           >
             <svg className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24">
@@ -100,7 +100,7 @@ export default function InputBatchBars({
           </BatchActionButton>
           <BatchActionButton
             onClick={onInvertVisibleFavoriteCollections}
-            className="p-2 text-purple-500 dark:text-purple-400 hover:text-purple-600 dark:hover:text-purple-300 transition-colors"
+            className="p-2 rounded-full text-purple-600 dark:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-500/15 hover:text-purple-700 dark:hover:text-purple-300 transition-colors"
             tooltip="反选收藏夹"
           >
             <svg className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" viewBox="0 0 24 24">
@@ -108,20 +108,20 @@ export default function InputBatchBars({
               <path d="M8 12h8M13 9l3 3-3 3" />
             </svg>
           </BatchActionButton>
-          <div className="w-px h-5 bg-gray-200 dark:bg-white/20 mx-1"></div>
+          <div className="w-px h-5 bg-slate-200 dark:bg-white/15 mx-0.5"></div>
           <BatchActionButton
             onClick={onDownloadSelectedFavoriteCollections}
-            className="p-2 text-green-500 dark:text-green-400 hover:text-green-600 dark:hover:text-green-300 transition-colors"
+            className="p-2 rounded-full text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-500/15 hover:text-emerald-700 dark:hover:text-emerald-300 transition-colors"
             tooltip="下载选中"
           >
             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
             </svg>
           </BatchActionButton>
-          <div className="w-px h-5 bg-gray-200 dark:bg-white/20 mx-1"></div>
+          <div className="w-px h-5 bg-slate-200 dark:bg-white/15 mx-0.5"></div>
           <BatchActionButton
             onClick={onDeleteSelectedFavoriteCollections}
-            className="p-2 text-red-500 dark:text-red-400 hover:text-red-600 dark:hover:text-red-300 transition-colors"
+            className="p-2 rounded-full text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/15 hover:text-red-700 dark:hover:text-red-300 transition-colors"
             tooltip="删除选中"
           >
             <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -138,40 +138,46 @@ export default function InputBatchBars({
   const hasSelected = selectedTaskIds.length > 0
 
   return (
-    <div className="flex justify-center mb-3">
-      <div className="bg-white/94 dark:bg-gray-800/92 backdrop-blur-md shadow-[0_8px_28px_rgb(15,23,42,0.12)] dark:shadow-lg rounded-full flex items-center gap-0.5 px-2 py-1 border border-slate-900/[0.08] dark:border-white/10 pointer-events-auto">
+    <div className="flex justify-center mb-3" data-no-drag-select="true">
+      <div className="bg-white dark:bg-[#1f2024] shadow-[0_12px_32px_rgba(15,23,42,0.22)] dark:shadow-[0_12px_32px_rgba(0,0,0,0.48)] rounded-full flex items-center gap-1 px-2.5 py-1.5 border border-slate-200 dark:border-white/15 ring-1 ring-slate-900/[0.06] dark:ring-white/10 pointer-events-auto">
         <BatchActionButton
           onClick={clearSelection}
-          className="p-1.5 rounded-full text-gray-500 dark:text-gray-300 hover:bg-black/[0.05] dark:hover:bg-white/10 hover:text-gray-900 dark:hover:text-white transition-colors"
+          className="p-1.5 rounded-full text-slate-600 dark:text-gray-300 hover:bg-slate-100 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-white transition-colors"
           tooltip="退出选择"
         >
           <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
           </svg>
         </BatchActionButton>
-        <span className="px-1.5 text-xs font-medium text-gray-600 dark:text-gray-300 tabular-nums whitespace-nowrap select-none">
+        <span
+          className={
+            hasSelected
+              ? 'px-2.5 py-0.5 rounded-full text-xs font-semibold tabular-nums whitespace-nowrap select-none bg-blue-50 text-blue-700 border border-blue-200/80 dark:bg-blue-500/20 dark:text-blue-200 dark:border-blue-400/30'
+              : 'px-2.5 py-0.5 rounded-full text-xs font-medium whitespace-nowrap select-none bg-slate-100 text-slate-600 dark:bg-white/10 dark:text-gray-300'
+          }
+        >
           {hasSelected ? `已选 ${selectedTaskIds.length} 张` : '点击图片勾选'}
         </span>
-        <div className="w-px h-4 bg-gray-200 dark:bg-white/15 mx-1"></div>
+        <div className="w-px h-4 bg-slate-200 dark:bg-white/15 mx-0.5"></div>
         <button
           type="button"
           onClick={onSelectAllVisibleTasks}
-          className="px-2 py-1 rounded-full text-xs font-medium text-gray-600 dark:text-gray-300 hover:bg-black/[0.05] dark:hover:bg-white/10 hover:text-gray-900 dark:hover:text-white transition-colors whitespace-nowrap"
+          className="px-2.5 py-1 rounded-full text-xs font-medium text-slate-700 dark:text-gray-200 hover:bg-slate-100 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap"
         >
           全选
         </button>
         <button
           type="button"
           onClick={onInvertVisibleTasks}
-          className="px-2 py-1 rounded-full text-xs font-medium text-gray-600 dark:text-gray-300 hover:bg-black/[0.05] dark:hover:bg-white/10 hover:text-gray-900 dark:hover:text-white transition-colors whitespace-nowrap"
+          className="px-2.5 py-1 rounded-full text-xs font-medium text-slate-700 dark:text-gray-200 hover:bg-slate-100 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap"
         >
           反选
         </button>
-        <div className="w-px h-4 bg-gray-200 dark:bg-white/15 mx-1"></div>
+        <div className="w-px h-4 bg-slate-200 dark:bg-white/15 mx-0.5"></div>
         <BatchActionButton
           onClick={onToggleFavorite}
           disabled={!hasSelected}
-          className="p-1.5 rounded-full text-amber-500 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-500/10 transition-colors disabled:opacity-35 disabled:pointer-events-none"
+          className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-500/15 transition-colors disabled:opacity-40 disabled:pointer-events-none whitespace-nowrap"
           tooltip="编辑收藏夹"
         >
           {hasSelected && selectedTaskIds.every((id) => tasks.find((t) => t.id === id)?.isFavorite) ? (
@@ -183,23 +189,25 @@ export default function InputBatchBars({
               <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
             </svg>
           )}
+          <span className="hidden sm:inline">收藏</span>
         </BatchActionButton>
         <BatchActionButton
           onClick={onDownloadSelected}
           disabled={!hasSelected}
-          className="p-1.5 rounded-full text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-500/10 transition-colors disabled:opacity-35 disabled:pointer-events-none"
+          className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-500/15 transition-colors disabled:opacity-40 disabled:pointer-events-none whitespace-nowrap"
           tooltip="下载选中"
         >
           <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
           </svg>
+          <span className="hidden sm:inline">下载</span>
         </BatchActionButton>
-        <div className="w-px h-4 bg-gray-200 dark:bg-white/15 mx-1"></div>
+        <div className="w-px h-4 bg-slate-200 dark:bg-white/15 mx-0.5"></div>
         <button
           type="button"
           disabled={!hasSelected}
           onClick={onDeleteSelected}
-          className="inline-flex items-center gap-1 rounded-full bg-red-500 hover:bg-red-600 disabled:bg-gray-200 dark:disabled:bg-white/10 disabled:text-gray-400 dark:disabled:text-gray-500 px-3 py-1.5 text-xs font-medium text-white transition-colors whitespace-nowrap disabled:cursor-not-allowed"
+          className="inline-flex items-center gap-1 rounded-full bg-red-500 hover:bg-red-600 disabled:bg-slate-200 dark:disabled:bg-white/10 disabled:text-slate-400 dark:disabled:text-gray-500 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors whitespace-nowrap disabled:cursor-not-allowed"
         >
           <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />

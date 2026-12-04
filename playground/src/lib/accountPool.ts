@@ -264,10 +264,14 @@ export function poolFetch(fetcher: typeof fetch, origin: string, getKey: () => s
       ? /^\/v1\/workbench\/shared\/[^/]+\/fal$/.test(url.pathname)
       : url.pathname.startsWith('/v1/') ||
         (method === 'GET' && (
-          /^\/api\/creative(?:\/[0-9a-f-]{36}(?:\/cover)?)?$/.test(url.pathname) ||
+          /^\/api\/creative(?:\/[0-9a-f-]{36}(?:\/cover|\/examples\/[0-9a-f-]{36})?)?$/.test(url.pathname) ||
           /^\/api\/knowledge\/(?:search|[0-9a-f]{32}\/preview)$/.test(url.pathname)
         )) ||
-        (method === 'POST' && url.pathname === '/api/analytics/me/browser-image-calls')
+        (method === 'POST' && (
+          url.pathname === '/api/creative' ||
+          url.pathname === '/api/analytics/me/browser-image-calls'
+        )) ||
+        (method === 'PUT' && /^\/api\/creative\/[0-9a-f-]{36}\/favorite$/.test(url.pathname))
     if (url.origin !== origin || !allowedPath) {
       throw new Error('本站登录凭据只能用于本站 API，请为其他服务单独填写密钥。')
     }

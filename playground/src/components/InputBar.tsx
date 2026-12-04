@@ -28,7 +28,9 @@ import DragUploadOverlay from './input/dragUploadOverlay'
 import InputBatchBars from './input/inputBatchBars'
 import InputParamsPanel from './input/inputParamsPanel'
 import AgentSkillControl from './input/agentSkillControl'
+import CreativeAssetControl from './input/creativeAssetControl'
 import CreativePromptControl from './input/creativePromptControl'
+import InputImageReverseBar from './input/inputImageReverseBar'
 import { fetchQuotaData, type QuotaData } from '../lib/quota'
 import { fetchAvailableImageModelsResult, filterHiddenImageModels, getCachedAvailableImageModels } from '../lib/modelsCatalog'
 
@@ -1685,16 +1687,17 @@ export default function InputBar() {
     return (
       <div ref={imagesRef}>
         <div
-          className="mb-3 max-h-[min(140px,25dvh)] sm:max-h-[min(204px,30dvh)] overflow-y-auto overflow-x-hidden overscroll-y-contain"
+          className="-mt-1.5 mb-3 max-h-[min(140px,25dvh)] sm:max-h-[min(204px,30dvh)] overflow-y-auto overflow-x-hidden overscroll-y-contain"
           role="region"
           aria-label="参考图"
           onScroll={hideImageHint}
         >
-          <div className="grid grid-cols-[repeat(auto-fill,52px)] justify-between gap-x-2 gap-y-3">
+          <div className="grid grid-cols-[repeat(auto-fill,52px)] justify-between gap-x-2 gap-y-3 pt-2.5 pr-2.5">
             {inputImages.map((img, idx) => renderImageThumb(img, idx))}
             {renderClearAllButton()}
           </div>
         </div>
+        {!isAgentMode && inputImages.length > 0 && <InputImageReverseBar inputImages={inputImages} />}
         {touchDragPreview?.src && createPortal(
           <div
             className="fixed z-[140] h-[52px] w-[52px] overflow-hidden rounded-xl shadow-xl pointer-events-none opacity-90"
@@ -1844,6 +1847,7 @@ export default function InputBar() {
         />
         {isPoolBuild && !isAgentMode && !promptExpanded && !inCollectionOverview && (
           <div className="mb-2 flex flex-wrap justify-end gap-2" data-no-drag-select>
+            <CreativeAssetControl />
             <CreativePromptControl />
           </div>
         )}

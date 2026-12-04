@@ -487,6 +487,7 @@ export function resolveSmartComposerSelection(
 export async function buildSmartCanvasInput(options: {
   prompt: string
   selectedIds: string[]
+  extraInputImageIds?: string[]
   nodes: CanvasNode[]
   tasks: TaskRecord[]
 }): Promise<{
@@ -496,13 +497,10 @@ export async function buildSmartCanvasInput(options: {
   maskDataUrl?: string
   maskTargetImageId?: string
 }> {
-  const { prompt, selectedIds, nodes, tasks } = options
+  const { prompt, selectedIds, extraInputImageIds, nodes, tasks } = options
   const selection = resolveSmartComposerSelection(selectedIds, nodes, tasks)
   if (selection.pendingNodes.length > 0) {
     throw new Error('选中的参考图仍在生成，请完成后再执行。')
-  }
-  if (selection.imageNodes.length > 16) {
-    throw new Error('参考图片最多 16 张，请减少选择。')
   }
 
   const inputImages: InputImage[] = []
@@ -519,6 +517,18 @@ export async function buildSmartCanvasInput(options: {
       maskDataUrl = await ensureImageCached(ref.node.maskImageId)
       if (maskDataUrl) maskTargetImageId = ref.node.maskTargetImageId || ref.assetId
     }
+  }
+
+  for (const extraId of extraInputImageIds ?? []) {
+    if (!extraId || inputImages.some((image) => image.id === extraId)) continue
+    const dataUrl = await ensureImageCached(extraId).catch(() => undefined)
+    if (!dataUrl) continue
+    inputImages.push({ id: extraId, dataUrl })
+    assetRoles[extraId] = 'other'
+  }
+
+  if (inputImages.length > 16) {
+    throw new Error('参考图片最多 16 张，请减少选择。')
   }
 
   const comments: ImageAnchorComment[] = []

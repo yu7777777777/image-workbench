@@ -132,11 +132,12 @@ export function CreativeImage({ source, file, className = "", alt }: { source?: 
     </div>;
 }
 
-export function CreativeExampleGallery({ itemId, exampleIds, revision, onLightboxChange }: {
+export function CreativeExampleGallery({ itemId, exampleIds, revision, onLightboxChange, onActiveExampleChange }: {
   itemId: string;
   exampleIds: string[];
   revision: string;
   onLightboxChange?: (open: boolean) => void;
+  onActiveExampleChange?: (exampleId: string) => void;
 }) {
   const [selectedId, setSelectedId] = useState(exampleIds[0]);
   const [lightboxOpen, setLightboxOpen] = useState(false);
@@ -155,6 +156,10 @@ export function CreativeExampleGallery({ itemId, exampleIds, revision, onLightbo
       setSelectedId(exampleIds[0]);
     }
   }, [exampleIds, selectedId]);
+
+  useEffect(() => {
+    if (selectedId) onActiveExampleChange?.(selectedId);
+  }, [onActiveExampleChange, selectedId]);
 
   const currentIndex = Math.max(0, exampleIds.indexOf(selectedId));
   const stepImage = useCallback((delta: number) => {
