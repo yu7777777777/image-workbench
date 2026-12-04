@@ -92,7 +92,7 @@ type AccountMutationResponse = {
 };
 
 export type AccountRefreshResponse = {
-  items: Account[];
+  items?: Account[];
   refreshed: number;
   relogined?: number;
   reused?: number;
@@ -559,11 +559,7 @@ export async function refreshAccounts(accessTokens: string[]) {
 }
 
 export async function fetchRefreshProgress(progressId: string) {
-  const progress = await httpRequest<RefreshProgressResponse>(`/api/accounts/refresh/progress/${progressId}?compact=true&summary_only=true`);
-  if (progress.done && progress.result && !progress.error) {
-    progress.result.items = (await fetchAccounts()).items;
-  }
-  return progress;
+  return httpRequest<RefreshProgressResponse>(`/api/accounts/refresh/progress/${progressId}?compact=true&summary_only=true`);
 }
 
 export async function reLoginAccounts(accessTokens: string[]) {
