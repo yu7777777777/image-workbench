@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import asyncio
+import json
+from collections.abc import AsyncIterator, Callable
 from functools import partial
+from typing import Any
 
 from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from api.image_inputs import parse_image_edit_request, read_image_sources
@@ -81,6 +85,46 @@ async def filter_or_log(call: LoggedCall, text: str) -> None:
         raise
 
 
+_IMAGE_RESPONSE_HEARTBEAT_SECONDS = 10
+
+
+async def _run_image_call(
+        request: Request,
+        call: LoggedCall,
+        handler: Callable[[dict[str, Any]], Any],
+        payload: dict[str, Any],
+) -> dict[str, Any] | Response:
+    if payload.get("stream") or request.headers.get("accept", "").lower() != "text/event-stream":
+        return await call.run(handler, payload)
+
+    async def events() -> AsyncIterator[bytes]:
+        # Keep the response active while the existing, non-streaming handler
+        # waits for all image slots. Its terminal result keeps the same shape.
+        pending = asyncio.create_task(call.run(handler, payload))
+        try:
+            yield b": stream-open\n\n"
+            while not pending.done():
+                done, _ = await asyncio.wait({pending}, timeout=_IMAGE_RESPONSE_HEARTBEAT_SECONDS)
+                if not done:
+                    yield b": keep-alive\n\n"
+            try:
+                result = pending.result()
+            except HTTPException as exc:
+                result = {"detail": exc.detail}
+            body = result.body if isinstance(result, JSONResponse) else json.dumps(result, ensure_ascii=False).encode("utf-8")
+            yield b"data: " + body + b"\n\n"
+            yield b"data: [DONE]\n\n"
+        finally:
+            if not pending.done():
+                pending.cancel()
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
 def create_router() -> APIRouter:
     router = APIRouter()
 
@@ -104,7 +148,7 @@ def create_router() -> APIRouter:
         call = LoggedCall(identity, "/v1/images/generations", body.model, "文生图", request_text=body.prompt, analytics_kind="image")
         await filter_or_log(call, body.prompt)
         payload["image_timing_callback"] = call.image_timings.observe
-        return await call.run(openai_v1_image_generations.handle, payload)
+        return await _run_image_call(request, call, openai_v1_image_generations.handle, payload)
 
     @router.post("/v1/images/edits")
     async def edit_images(
@@ -124,7 +168,7 @@ def create_router() -> APIRouter:
             payload["markup"] = await read_image_sources(markup_sources)
         payload["base_url"] = resolve_image_base_url(request)
         payload["image_timing_callback"] = call.image_timings.observe
-        return await call.run(openai_v1_image_edit.handle, payload)
+        return await _run_image_call(request, call, openai_v1_image_edit.handle, payload)
 
     @router.post("/v1/chat/completions")
     async def create_chat_completion(body: ChatCompletionRequest, authorization: str | None = Header(default=None)):

@@ -1,5 +1,6 @@
 import type { AgentConversation, TaskRecord, StoredImage, StoredImageThumbnail, CanvasProject } from '../types'
 import { hasImageDimensions } from './size'
+import { formatImageErrorMessage } from './imageApiShared'
 import {
   broadcastWorkbenchDeletion,
   getOwnerDbName,
@@ -274,8 +275,16 @@ function clearWithDeletions(storeName: string): Promise<undefined> {
 
 // ===== Tasks =====
 
-export function getAllTasks(): Promise<TaskRecord[]> {
-  return dbTransaction(STORE_TASKS, 'readonly', (s) => s.getAll())
+export async function getAllTasks(): Promise<TaskRecord[]> {
+  const tasks = await dbTransaction<TaskRecord[]>(STORE_TASKS, 'readonly', (s) => s.getAll())
+  return tasks.map((task) => {
+    if (!task.error && !task.outputErrors?.length) return task
+    return {
+      ...task,
+      error: task.error ? formatImageErrorMessage(task.error) : task.error,
+      outputErrors: task.outputErrors?.map((item) => ({ ...item, error: formatImageErrorMessage(item.error) })),
+    }
+  })
 }
 
 export async function putTask(task: TaskRecord, restore = false): Promise<IDBValidKey> {

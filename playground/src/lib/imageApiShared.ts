@@ -209,24 +209,37 @@ export async function fetchImageUrlAsDataUrl(url: string, fallbackMime: string, 
   return blobToDataUrl(blob, fallbackMime)
 }
 
+export function formatImageErrorMessage(message: string, status?: number): string {
+  if (!/^\s*(?:<!doctype\s+html\b|<!--|<html\b|<head\b|<body\b|<title\b)/i.test(message)) return message
+  const suffix = status ? '（HTTP ' + status + '）' : ''
+  if (status === 408 || status === 504 || status === 524) return '生图服务响应超时' + suffix + '，暂时无法确认本次生成结果。'
+  return '生图服务返回了异常页面' + suffix + '，暂时无法确认本次生成结果。'
+}
+
+export function getApiErrorDetail(payload: unknown): string | null {
+  if (!payload || typeof payload !== 'object') return null
+  const { error, detail, message } = payload as Record<string, unknown>
+  if (error && typeof error === 'object' && 'message' in error && typeof error.message === 'string') return error.message
+  if (typeof detail === 'string') return detail
+  if (Array.isArray(detail)) return detail.map((item: unknown) => typeof item === 'string' ? item : JSON.stringify(item)).join('\n')
+  if (detail && typeof detail === 'object') return getApiErrorDetail(detail)
+  if (typeof error === 'string') return error
+  return typeof message === 'string' ? message : null
+}
+
 export async function getApiErrorMessage(response: Response): Promise<string> {
-  let errorMsg = `HTTP ${response.status}`
-  const textResponse = response.clone()
+  const fallback = 'HTTP ' + response.status
+  let text: string
   try {
-    const errJson = await response.json()
-    if (errJson.error?.message) errorMsg = errJson.error.message
-    else if (typeof errJson.detail === 'string') errorMsg = errJson.detail
-    else if (Array.isArray(errJson.detail)) errorMsg = errJson.detail.map((item: unknown) => typeof item === 'string' ? item : JSON.stringify(item)).join('\n')
-    else if (typeof errJson.error === 'string') errorMsg = errJson.error
-    else if (errJson.message) errorMsg = errJson.message
+    text = await response.text()
   } catch {
-    try {
-      errorMsg = await textResponse.text()
-    } catch {
-      /* ignore */
-    }
+    return fallback
   }
-  return errorMsg
+  try {
+    return formatImageErrorMessage(getApiErrorDetail(JSON.parse(text)) || fallback, response.status)
+  } catch {
+    return formatImageErrorMessage(text.trim() || fallback, response.status)
+  }
 }
 
 export function pickActualParams(source: unknown): Partial<TaskParams> {

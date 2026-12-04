@@ -73,3 +73,46 @@ def test_upstream_html_is_kept_out_of_api_error_responses():
     assert all("<style>" not in event for event in events)
     assert json.loads(_protocol_error_response(RuntimeError("provider quota exhausted"), 502, "openai").body
                       )["error"]["message"] == "provider quota exhausted"
+
+
+def test_image_api_keepalive_delivers_the_same_policy_error_as_the_log(monkeypatch):
+    import threading
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from api import ai
+    from services.log_service import log_service
+    from services.protocol.conversation import ImageGenerationError
+
+    message = "生成的图片触发了内容相似性限制，请修改提示词。"
+    captured = []
+    monkeypatch.setattr(ai, "require_identity", lambda _: {"id": "test", "role": "user"})
+    monkeypatch.setattr(ai, "check_request", lambda _: None)
+    monkeypatch.setattr(ai, "_IMAGE_RESPONSE_HEARTBEAT_SECONDS", 0.005)
+    monkeypatch.setattr(log_service, "add", lambda *args: captured.append(args))
+    monkeypatch.setattr(ai.LoggedCall, "_record_analytics", lambda *args: None)
+
+    def upstream_error(_):
+        # A slow final response gives the HTTP stream time to send heartbeats.
+        threading.Event().wait(0.05)
+        raise ImageGenerationError(message, status_code=400)
+
+    monkeypatch.setattr(ai.openai_v1_image_generations, "handle", upstream_error)
+    app = FastAPI()
+    app.include_router(ai.create_router())
+    client = TestClient(app)
+    response = client.post("/v1/images/generations", json={"prompt": "test"}, headers={"Accept": "text/event-stream"})
+
+    assert response.status_code == 200
+    assert response.headers["x-accel-buffering"] == "no"
+    lines = response.text.splitlines()
+    assert lines[0] == ": stream-open"
+    assert ": keep-alive" in lines
+    data = [line.removeprefix("data: ") for line in lines if line.startswith("data: ")]
+    assert data[-1] == "[DONE]"
+    assert json.loads(data[0])["error"]["message"] == captured[0][2]["error"] == message
+
+    ordinary = client.post("/v1/images/generations", json={"prompt": "test"})
+    assert ordinary.status_code == 400
+    assert ordinary.json()["error"]["message"] == message
