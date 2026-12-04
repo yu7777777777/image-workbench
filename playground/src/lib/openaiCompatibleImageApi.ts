@@ -12,6 +12,8 @@ import {
   createImageRequestTimeout,
   type CallApiResult,
   fetchImageUrlAsDataUrl,
+  formatImageErrorMessage,
+  getApiErrorDetail,
   getApiErrorMessage,
   getDataUrlDecodedByteSize,
   getDataUrlEncodedByteSize,
@@ -28,6 +30,7 @@ import {
 import { getImageGenerationModel } from './imageModels'
 import { isEventStreamResponse, readJsonServerSentEvents } from './serverSentEvents'
 import { prependCodexCliSizePrompt } from './size'
+import { isPoolProfileId } from './poolProfileIds'
 
 function getStreamPartialImages(profile: ApiProfile): number {
   return profile.streamPartialImages ?? DEFAULT_STREAM_PARTIAL_IMAGES
@@ -527,6 +530,8 @@ async function callImagesApiSingle(opts: CallApiOptions, profile: ApiProfile): P
   const isEdit = inputImageDataUrls.length > 0
   const mime = MIME_MAP[params.output_format] || 'image/png'
   const requestHeaders = createRequestHeaders(profile)
+  const keepAlive = isPoolProfileId(profile.id) && !profile.streamImages
+  if (keepAlive) requestHeaders.Accept = 'text/event-stream'
 
   const request = createImageRequestTimeout(profile.timeout, opts.signal)
   const { signal } = request
@@ -650,8 +655,23 @@ async function callImagesApiSingle(opts: CallApiOptions, profile: ApiProfile): P
       throw new Error(maybeAppendStreamingHint(errorMessage, response.status, profile.streamImages))
     }
 
-    if (profile.streamImages && isEventStreamResponse(response)) {
-      return await parseImagesApiStreamResponse(response, mime, opts.onPartialImage, signal)
+    if (isEventStreamResponse(response)) {
+      if (profile.streamImages) return await parseImagesApiStreamResponse(response, mime, opts.onPartialImage, signal)
+      if (keepAlive) {
+        let payload: ImageApiResponse | undefined
+        await readJsonServerSentEvents(response, (event) => {
+          payload = normalizeImageApiPayload(event)
+        }, {
+          signals: [signal],
+          formatErrorMessage: formatImageErrorMessage,
+          getEventErrorMessage: (event) => {
+            if (!event.error && !event.detail) return null
+            return formatImageErrorMessage(getApiErrorDetail(event) || '生成失败')
+          },
+        })
+        if (!payload) throw new Error('生图连接已中断，暂时无法确认本次生成结果。')
+        return await parseImagesApiResponse(payload, mime, signal)
+      }
     }
 
     return await parseImagesApiResponse(await response.json() as ImageApiResponse, mime, signal)
