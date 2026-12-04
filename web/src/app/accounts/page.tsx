@@ -286,6 +286,11 @@ function AccountsPageContent() {
     [page, pageSize, query, statusFilter, typeFilter],
   );
 
+  const latestLoadAccounts = useRef(loadAccounts);
+  useEffect(() => {
+    latestLoadAccounts.current = loadAccounts;
+  }, [loadAccounts]);
+
   const loadModels = useCallback(async () => {
     if (document.hidden) return;
     setIsLoadingModels(true);
@@ -455,19 +460,20 @@ function AccountsPageContent() {
   };
 
   const handleRefreshAccounts = async (accessTokens: string[], allAccounts = false) => {
-    if (accessTokens.length === 0) {
+    const total = allAccounts ? summary.total : accessTokens.length;
+    if (total === 0) {
       toast.error("没有需要刷新的账户");
       return;
     }
 
-    if (accessTokens.length === 1) {
+    if (!allAccounts && accessTokens.length === 1) {
       setRefreshingTokens((prev) => new Set([...prev, accessTokens[0]]));
       try {
-        const { progress_id } = await refreshAccounts(allAccounts ? [] : accessTokens);
+        const { progress_id } = await refreshAccounts(accessTokens);
         // 单账号：轮询等待完成
         await pollRefreshProgress(progress_id, (progress) => {
           if (progress.done) {
-            void loadAccounts(page, true);
+            void latestLoadAccounts.current(undefined, true);
           }
         });
       } catch (error) {
@@ -496,7 +502,6 @@ function AccountsPageContent() {
     const baseQuotaNum = baseNormalAccounts.reduce((s, a) => s + Math.max(0, a.quota), 0);
 
     // 显示进度条（只显示当前任务，不含分类统计）
-    const total = accessTokens.length;
     setProgress({
       visible: true,
       current: 0,
@@ -509,7 +514,10 @@ function AccountsPageContent() {
       const { progress_id } = await refreshAccounts(allAccounts ? [] : accessTokens);
 
       // 轮询进度到完成
-      const data = await new Promise<AccountRefreshResponse>((resolve, reject) => {
+      const { result: data, total: completedTotal } = await new Promise<{
+        result: AccountRefreshResponse;
+        total: number;
+      }>((resolve, reject) => {
         let pollInFlight = false;
         const pollTimer = setInterval(async () => {
           if (pollInFlight) return;
@@ -527,35 +535,27 @@ function AccountsPageContent() {
                 reject(new Error("刷新结果为空"));
                 return;
               }
-              // 更新最终进度显示
-              setProgress((prev) => ({
-                ...prev,
-                current: prev.total,
-                message: "刷新完成",
-              }));
-              // 清除联动统计
               setRefreshSummary(null);
-              resolve(p.result);
+              resolve({ result: p.result, total: p.total });
             } else {
               // 实时更新进度
               setProgress((prev) => ({
                 ...prev,
                 current: p.processed,
+                total: p.total,
                 message: p.accounts_per_second ? `正在刷新账号信息 · ${p.accounts_per_second.toFixed(1)} 个/秒 · 预计剩余 ${Math.ceil((p.estimated_remaining_seconds ?? 0) / 60)} 分钟` : "正在刷新账号信息...",
               }));
-              // 实时更新统计卡片：基数 + 已刷新的累加结果
-              const runningActive = baseActive + ((p.status_counts?.["正常"]) ?? 0);
-              const runningLimited = baseLimited + ((p.status_counts?.["限流"]) ?? 0);
-              const runningAbnormal = baseAbnormal + ((p.status_counts?.["异常"]) ?? 0);
-              const runningDisabled = baseDisabled + ((p.status_counts?.["禁用"]) ?? 0);
-              setRefreshSummary({
-                total: accounts.length,
-                active: runningActive,
-                limited: runningLimited,
-                abnormal: runningAbnormal,
-                disabled: runningDisabled,
-                quota: formatCompact(baseQuotaNum + (p.total_quota ?? 0)),
-              });
+              // 全量任务的中间结果只包含已处理的账号，完成后再更新全局统计。
+              if (!allAccounts) {
+                setRefreshSummary({
+                  total: accounts.length,
+                  active: baseActive + (p.status_counts?.["正常"] ?? 0),
+                  limited: baseLimited + (p.status_counts?.["限流"] ?? 0),
+                  abnormal: baseAbnormal + (p.status_counts?.["异常"] ?? 0),
+                  disabled: baseDisabled + (p.status_counts?.["禁用"] ?? 0),
+                  quota: formatCompact(baseQuotaNum + (p.total_quota ?? 0)),
+                });
+              }
             }
           } catch (err) {
             stopPoll(pollTimer);
@@ -567,8 +567,8 @@ function AccountsPageContent() {
         pollTimersRef.current.add(pollTimer);
       });
 
-      // 刷新完成，更新数据
-      void loadAccounts(page, true);
+      // 任务执行期间用户可能已切换筛选或分页。
+      void latestLoadAccounts.current(undefined, true);
 
       const relogined = data.relogined ?? 0;
 
@@ -606,8 +606,8 @@ function AccountsPageContent() {
       } else {
         setProgress({
           visible: true,
-          current: total,
-          total,
+          current: completedTotal,
+          total: completedTotal,
           message: "刷新完成",
           email: "",
         });
@@ -870,7 +870,7 @@ function AccountsPageContent() {
           variant="outline"
           className="page-toolbar-control rounded-[10px] border-border bg-card px-4 text-foreground shadow-none"
           onClick={() => void handleRefreshAccounts([], true)}
-          disabled={isLoading || isRefreshing || isDeleting || totalFilteredAccounts === 0}
+          disabled={isLoading || isRefreshing || isDeleting || summary.total === 0}
           title="刷新所有账号信息和额度"
         >
           <RefreshCw className={cn("size-4", isRefreshing ? "animate-spin" : "")} />
