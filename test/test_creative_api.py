@@ -37,7 +37,9 @@ def test_creative_reads_and_favorites_allow_users_while_writes_respect_owner(tmp
     item_path = f"/api/creative/{item['id']}"
     cover_path = f"{item_path}/cover"
     example_path = f"{item_path}/examples/{item['example_ids'][0]}"
-    assert client.get("/api/creative?kind=prompt", headers=admin).json() == {"items": [item]}
+    listed = client.get("/api/creative?kind=prompt", headers=admin)
+    assert listed.headers["cache-control"] == "private, no-store"
+    assert listed.json() == {"items": [item]}
     assert client.get("/api/creative?kind=skill", headers=admin).json() == {"items": []}
     assert client.get(item_path, headers=admin).json() == item
     cover = client.get(cover_path, headers=admin)
@@ -59,6 +61,18 @@ def test_creative_reads_and_favorites_allow_users_while_writes_respect_owner(tmp
     assert client.get(cover_path, headers=user_a, params={"thumbnail": True}).content == thumbnail.content
     assert client.get(cover_path, params={"thumbnail": True}).status_code == 401
     assert client.get(example_path, params={"thumbnail": True}).status_code == 401
+    revision = item["updated_at"]
+    for path in (cover_path, example_path):
+        params = {"thumbnail": True, "revision": revision}
+        cached = client.get(path, headers=user_a, params=params)
+        assert cached.content == thumbnail.content
+        assert cached.headers["cache-control"] == "private, max-age=86400"
+        assert cached.headers["vary"] == "Authorization"
+        assert client.get(path, params=params).status_code == 401
+        stale = client.get(path, headers=user_a, params={**params, "revision": "old"})
+        assert stale.headers["cache-control"] == "private, no-store"
+        original = client.get(path, headers=user_a, params={"revision": revision})
+        assert original.headers["cache-control"] == "private, no-store"
     assert client.put(f"{item_path}/favorite", headers=user_a, json={"favorite": True}).status_code == 204
     assert client.get("/api/creative?favorites_only=true", headers=user_a).json()["items"][0]["is_favorite"] is True
     assert client.get("/api/creative?favorites_only=true", headers=admin).json() == {"items": []}
