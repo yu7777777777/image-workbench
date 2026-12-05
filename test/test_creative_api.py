@@ -50,6 +50,15 @@ def test_creative_reads_and_favorites_allow_users_while_writes_respect_owner(tmp
     assert user_view["is_mine"] is False and user_view["can_manage"] is False
     assert client.get(cover_path, headers=user_a).content == cover.content
     assert client.get(example_path, headers=user_a).content == cover.content
+    thumbnail = client.get(example_path, headers=user_a, params={"thumbnail": True})
+    assert thumbnail.status_code == 200
+    assert thumbnail.headers["content-type"] == "image/webp"
+    assert thumbnail.headers["cache-control"] == "private, no-store"
+    assert Image.open(io.BytesIO(thumbnail.content)).size == (512, 341)
+    assert len(thumbnail.content) < len(cover.content)
+    assert client.get(cover_path, headers=user_a, params={"thumbnail": True}).content == thumbnail.content
+    assert client.get(cover_path, params={"thumbnail": True}).status_code == 401
+    assert client.get(example_path, params={"thumbnail": True}).status_code == 401
     assert client.put(f"{item_path}/favorite", headers=user_a, json={"favorite": True}).status_code == 204
     assert client.get("/api/creative?favorites_only=true", headers=user_a).json()["items"][0]["is_favorite"] is True
     assert client.get("/api/creative?favorites_only=true", headers=admin).json() == {"items": []}

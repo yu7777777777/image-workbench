@@ -6,6 +6,7 @@ import itertools
 import os
 import tempfile
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -166,16 +167,21 @@ class LogService:
             if temp_path.exists():
                 temp_path.unlink(missing_ok=True)
 
-    def list(self, type: str = "", start_date: str = "", end_date: str = "", limit: int = 200) -> list[dict[str, Any]]:
+    def _iter_items(self) -> Iterator[dict[str, Any]]:
         with self._write_lock:
             self._migrate_timezone()
-        if not self.path.exists():
-            return []
+        if self.path.exists():
+            for line_number, raw_line in self._iter_reverse_lines():
+                item = self._parse_line(raw_line, line_number)
+                if item is not None:
+                    yield item
+
+    def get(self, log_id: str) -> dict[str, Any] | None:
+        return next((item for item in self._iter_items() if item["id"] == log_id), None)
+
+    def list(self, type: str = "", start_date: str = "", end_date: str = "", limit: int = 200) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
-        for line_number, raw_line in self._iter_reverse_lines():
-            item = self._parse_line(raw_line, line_number)
-            if item is None:
-                continue
+        for item in self._iter_items():
             if not self._matches_filters(item, type=type, start_date=start_date, end_date=end_date):
                 continue
             items.append(item)

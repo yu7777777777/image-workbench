@@ -809,13 +809,34 @@ export function getBackupDownloadUrl(key: string) {
   return `/api/backups/download?${params.toString()}`;
 }
 
-export async function fetchManagedImages(filters: { start_date?: string; end_date?: string }) {
+type DateListFilter = { start_date?: string; end_date?: string };
+type ManagedImageFilter = DateListFilter & { tags?: string[] };
+type PageResult<T> = { items: T[]; total: number; page: number };
+
+function dateListParams(filters: DateListFilter) {
   const params = new URLSearchParams();
   if (filters.start_date) params.set("start_date", filters.start_date);
   if (filters.end_date) params.set("end_date", filters.end_date);
-  return httpRequest<{ items: ManagedImage[]; groups: Array<{ date: string; items: ManagedImage[] }> }>(
-    `/api/images${params.toString() ? `?${params.toString()}` : ""}`,
-  );
+  return params;
+}
+
+function managedImageParams(filters: ManagedImageFilter) {
+  const params = dateListParams(filters);
+  for (const tag of filters.tags ?? []) params.append("tag", tag);
+  return params;
+}
+
+export async function fetchManagedImages(filters: ManagedImageFilter) {
+  const params = managedImageParams(filters);
+  params.set("compact", "true");
+  return httpRequest<{ items: ManagedImage[] }>(`/api/images?${params}`);
+}
+
+export async function fetchManagedImagePage(filters: ManagedImageFilter, page: number, pageSize: number) {
+  const params = managedImageParams(filters);
+  params.set("page", String(page));
+  params.set("page_size", String(pageSize));
+  return httpRequest<PageResult<ManagedImage> & { unfiltered_total: number }>(`/api/images?${params}`);
 }
 
 export async function deleteManagedImages(body: { paths?: string[]; start_date?: string; end_date?: string; all_matching?: boolean }) {
@@ -892,12 +913,29 @@ export async function cleanupImagesByAge(days: number, dryRun = false) {
   );
 }
 
-export async function fetchSystemLogs(filters: { type?: string; start_date?: string; end_date?: string }) {
-  const params = new URLSearchParams();
+type SystemLogFilter = DateListFilter & { type?: string };
+
+function systemLogParams(filters: SystemLogFilter) {
+  const params = dateListParams(filters);
   if (filters.type) params.set("type", filters.type);
-  if (filters.start_date) params.set("start_date", filters.start_date);
-  if (filters.end_date) params.set("end_date", filters.end_date);
-  return httpRequest<{ items: SystemLog[] }>(`/api/logs${params.toString() ? `?${params.toString()}` : ""}`);
+  return params;
+}
+
+export async function fetchSystemLogPage(filters: SystemLogFilter, page: number, pageSize: number) {
+  const params = systemLogParams(filters);
+  params.set("page", String(page));
+  params.set("page_size", String(pageSize));
+  return httpRequest<PageResult<SystemLog>>(`/api/logs?${params}`);
+}
+
+export async function fetchSystemLogIds(filters: SystemLogFilter) {
+  const params = systemLogParams(filters);
+  params.set("ids_only", "true");
+  return httpRequest<{ ids: string[] }>(`/api/logs?${params}`);
+}
+
+export async function fetchSystemLog(id: string) {
+  return httpRequest<{ item: SystemLog }>(`/api/logs/${encodeURIComponent(id)}`);
 }
 
 export async function deleteSystemLogs(ids: string[]) {

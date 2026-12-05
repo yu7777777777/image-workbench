@@ -8,6 +8,20 @@ const conversation = (id: string, title = id): AgentConversation => ({
 beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
 
+it('does not write a restored snapshot twice and persists changes made during startup', async () => {
+  const restored = [conversation('changed'), conversation('deleted')]
+  let snapshot = restored
+  const save = vi.fn(async () => {})
+  const persistence = createAgentConversationPersistence(() => snapshot, save)
+  persistence.markStored(restored)
+  await persistence.flush()
+  expect(save).not.toHaveBeenCalled()
+
+  snapshot = [{ ...restored[0], title: 'new title' }]
+  await persistence.flush()
+  expect(save).toHaveBeenCalledExactlyOnceWith(snapshot, ['deleted'])
+})
+
 it('coalesces 100 updates and writes only the changed conversation', async () => {
   const history = Array.from({ length: 200 }, (_, i) => conversation(String(i)))
   let snapshot = history

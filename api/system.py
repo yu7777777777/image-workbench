@@ -473,13 +473,26 @@ def create_router(app_version: str) -> APIRouter:
         )
 
     @router.get("/api/images")
-    async def get_images(request: Request, start_date: str = "", end_date: str = "", authorization: str | None = Header(default=None)):
+    async def get_images(
+        request: Request,
+        start_date: str = "",
+        end_date: str = "",
+        page: int | None = Query(default=None, ge=1),
+        page_size: int = Query(default=12, ge=1, le=100),
+        tag: list[str] | None = Query(default=None),
+        compact: bool = False,
+        authorization: str | None = Header(default=None),
+    ):
         require_admin(authorization)
         return await run_in_threadpool(
             list_images,
             resolve_image_base_url(request),
             start_date.strip(),
             end_date.strip(),
+            tags=tuple(tag or ()),
+            page=page,
+            page_size=page_size,
+            compact=compact,
         )
 
     @router.get("/images/{image_path:path}", include_in_schema=False)
@@ -517,15 +530,39 @@ def create_router(app_version: str) -> APIRouter:
         return await run_in_threadpool(get_image_download_response, image_path)
 
     @router.get("/api/logs")
-    async def get_logs(type: str = "", start_date: str = "", end_date: str = "", authorization: str | None = Header(default=None)):
+    async def get_logs(
+        type: str = "",
+        start_date: str = "",
+        end_date: str = "",
+        page: int | None = Query(default=None, ge=1),
+        page_size: int = Query(default=10, ge=1, le=100),
+        ids_only: bool = False,
+        authorization: str | None = Header(default=None),
+    ):
         require_admin(authorization)
-        items = await run_in_threadpool(
-            log_service.list,
-            type.strip(),
-            start_date.strip(),
-            end_date.strip(),
-        )
-        return {"items": items}
+        items = await run_in_threadpool(log_service.list, type.strip(), start_date.strip(), end_date.strip())
+        if ids_only:
+            return {"ids": [item["id"] for item in items]}
+        if page is None:
+            return {"items": items}
+        total = len(items)
+        page = min(page, max(1, (total + page_size - 1) // page_size))
+        start = (page - 1) * page_size
+        rows = []
+        for item in items[start : start + page_size]:
+            detail = item.get("detail")
+            detail = detail if isinstance(detail, dict) else {}
+            preview = {key: detail[key] for key in ("key_name", "duration_ms", "status", "urls") if key in detail}
+            rows.append({**item, "detail": preview})
+        return {"items": rows, "total": total, "page": page}
+
+    @router.get("/api/logs/{log_id}")
+    async def get_log(log_id: str, authorization: str | None = Header(default=None)):
+        require_admin(authorization)
+        item = await run_in_threadpool(log_service.get, log_id)
+        if item is None:
+            raise HTTPException(404, detail="日志不存在或已删除")
+        return {"item": item}
 
     @router.post("/api/logs/delete")
     async def delete_logs(body: LogDeleteRequest, authorization: str | None = Header(default=None)):

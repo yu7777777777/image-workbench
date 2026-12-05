@@ -4,13 +4,13 @@ import {
   appendCreativeText,
   blobToDataUrl,
   fetchCreative,
-  fetchCreativeCover,
   fetchCreativeItemImages,
   getAssetCategoryLabel,
   normalizeCreativeTags,
   type AssetCategory,
   type CreativeItem,
 } from '../../lib/creativeLibrary'
+import { useCreativeCoverThumbnail } from '../../hooks/useCreativeCoverThumbnail'
 import { storeImage } from '../../lib/db'
 import { cacheImage } from '../../lib/imageCache'
 import { useStore } from '../../store'
@@ -212,28 +212,14 @@ function AssetPicker({ onClose }: { onClose: () => void }) {
 }
 
 function AssetTile({ item, disabled, onSelect }: { item: CreativeItem; disabled?: boolean; onSelect: () => void }) {
-  const [src, setSrc] = useState('')
+  const { previewRef, src } = useCreativeCoverThumbnail(item)
   const tags = normalizeCreativeTags(item.tags)
   const catLabel = getAssetCategoryLabel(item.asset_category)
-
-  useEffect(() => {
-    if (!item.has_cover) return
-    const controller = new AbortController()
-    let url = ''
-    void fetchCreativeCover(item.id, controller.signal).then((blob) => {
-      if (controller.signal.aborted) return
-      url = URL.createObjectURL(blob)
-      setSrc(url)
-    }).catch(() => {})
-    return () => {
-      controller.abort()
-      if (url) URL.revokeObjectURL(url)
-    }
-  }, [item.has_cover, item.id])
 
   return (
     <button
       type="button"
+      ref={previewRef}
       disabled={disabled}
       aria-label={`引用资产 ${item.display_title}`}
       title={item.display_title}

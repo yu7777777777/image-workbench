@@ -102,10 +102,38 @@ export async function prepareExampleUploadData(file: File): Promise<string> {
   return readBlobAsBase64(file);
 }
 
-export function CreativeImage({ source, file, className = "", alt }: { source?: ExampleSource; file?: File; className?: string; alt: string }) {
+export function CreativeImage({ source, file, className = "", alt, thumbnail = false, lazy = false }: {
+  source?: ExampleSource;
+  file?: File;
+  className?: string;
+  alt: string;
+  thumbnail?: boolean;
+  lazy?: boolean;
+}) {
   const [src, setSrc] = useState("");
+  const [nearViewport, setNearViewport] = useState(false);
+  const placeholder = useRef<HTMLDivElement>(null);
   const { itemId, exampleId, revision } = source ?? {};
+  const shouldLoad = !lazy || nearViewport;
+
   useEffect(() => {
+    if (shouldLoad || !placeholder.current) return;
+    if (typeof IntersectionObserver === "undefined") {
+      setNearViewport(true);
+      return;
+    }
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some(({ isIntersecting }) => isIntersecting)) {
+        observer.disconnect();
+        setNearViewport(true);
+      }
+    }, { rootMargin: "200px 0px" });
+    observer.observe(placeholder.current);
+    return () => observer.disconnect();
+  }, [shouldLoad]);
+
+  useEffect(() => {
+    if (!shouldLoad) return;
     const controller = new AbortController();
     let url = "";
     const show = (blob: Blob) => {
@@ -116,18 +144,19 @@ export function CreativeImage({ source, file, className = "", alt }: { source?: 
     setSrc("");
     if (file) show(file);
     else if (itemId && exampleId) {
-      void request.get<Blob>(`/api/creative/${itemId}/examples/${exampleId}`, { responseType: "blob", signal: controller.signal })
+      const path = `/api/creative/${itemId}/examples/${exampleId}${thumbnail ? "?thumbnail=true" : ""}`;
+      void request.get<Blob>(path, { responseType: "blob", signal: controller.signal })
         .then(({ data }) => show(data)).catch(() => {});
     }
     return () => {
       controller.abort();
       if (url) URL.revokeObjectURL(url);
     };
-  }, [file, itemId, exampleId, revision]);
+  }, [file, itemId, exampleId, revision, shouldLoad, thumbnail]);
 
   return src
     ? <img src={src} alt={alt} className={className} />
-    : <div aria-hidden="true" className={`grid aspect-[3/2] place-items-center bg-muted/55 text-muted-foreground ${className}`}>
+    : <div ref={placeholder} aria-hidden="true" className={`grid aspect-[3/2] place-items-center bg-muted/55 text-muted-foreground ${className}`}>
       <ImageIcon className="size-5 opacity-55" />
     </div>;
 }
@@ -273,7 +302,7 @@ export function CreativeExampleGallery({ itemId, exampleIds, revision, onLightbo
                 onClick={() => { setSelectedId(exampleId); setZoomed(false); }}
                 className={`size-12 shrink-0 overflow-hidden rounded-lg border transition ${selectedId === exampleId ? "border-white ring-2 ring-white/80" : "border-white/20 opacity-65 hover:opacity-100"}`}
               >
-                <CreativeImage source={{ itemId, exampleId, revision }} alt="" className="size-full object-cover" />
+                <CreativeImage source={{ itemId, exampleId, revision }} thumbnail alt="" className="size-full object-cover" />
               </button>
             ))}
           </div>
@@ -318,7 +347,7 @@ export function CreativeExampleGallery({ itemId, exampleIds, revision, onLightbo
             <button key={exampleId} type="button" aria-label={`查看示例图 ${index + 1}`} aria-pressed={selectedId === exampleId}
               className={`size-[52px] shrink-0 overflow-hidden rounded-lg bg-background p-0.5 transition ${selectedId === exampleId ? "border-2 border-primary" : "border border-border hover:border-muted-foreground/50"}`}
               onClick={() => setSelectedId(exampleId)}>
-              <CreativeImage source={{ itemId, exampleId, revision }} alt="" className="size-full rounded-[4px] object-contain" />
+              <CreativeImage source={{ itemId, exampleId, revision }} thumbnail alt="" className="size-full rounded-[4px] object-contain" />
             </button>
           ))}
         </div>
