@@ -13,7 +13,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { cleanupImagesByAge, compressAllImages, deleteImageTag, deleteManagedImages, deleteToTarget, downloadImages, downloadSingleImage, fetchImageStorage, fetchImageTags, fetchManagedImages, setImageTags, type ImageStorageStats, type ManagedImage } from "@/lib/api";
+import { cleanupImagesByAge, compressAllImages, deleteImageTag, deleteManagedImages, deleteToTarget, downloadImages, downloadSingleImage, fetchImageStorage, fetchImageTags, fetchManagedImagePage, fetchManagedImages, setImageTags, type ImageStorageStats, type ManagedImage } from "@/lib/api";
 import { useAuthGuard } from "@/lib/use-auth-guard";
 import { GalleryDataCard } from "./components/gallery-data-card";
 
@@ -66,9 +66,17 @@ function ImageManagerContent() {
   const [items, setItems] = useState<ManagedImage[]>([]);
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
-  const [lightboxIndex, setLightboxIndex] = useState(0);
-  const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [lightboxPath, setLightboxPath] = useState("");
+  const [lightboxItems, setLightboxItems] = useState<ManagedImage[]>([]);
+  const lightboxRequest = useRef(0);
+  const pageRequest = useRef(0);
+  const selectionRequest = useRef(0);
+  const [selectingAll, setSelectingAll] = useState(false);
   const [page, setPage] = useState(1);
+  const [loadedPage, setLoadedPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [unfilteredTotal, setUnfilteredTotal] = useState(0);
+  const [revision, setRevision] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
   const [deleteStartDate, setDeleteStartDate] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<ManagedImage | null>(null);
@@ -100,42 +108,91 @@ function ImageManagerContent() {
   const [deleteMode, setDeleteMode] = useState<"selected" | "filtered" | "byDate" | null>(null);
   const [isDownloading, setIsDownloading] = useState(false);
 
-  const filteredItems = selectedTags.length > 0
-    ? items.filter((item) => selectedTags.every((t) => (item.tags ?? []).includes(t)))
-    : items;
-
-  const lightboxImages = filteredItems.map((item) => ({
-    id: item.name,
+  const filters = useMemo(() => ({ start_date: startDate, end_date: endDate, tags: selectedTags }), [startDate, endDate, selectedTags]);
+  const lightboxImages = lightboxPath ? lightboxItems.map((item) => ({
+    id: item.rel,
     src: item.url,
     sizeLabel: formatSize(item.size),
     dimensions: item.width && item.height ? `${item.width} x ${item.height}` : undefined,
-  }));
+  })) : [];
   const pageSize = 12;
-  const pageCount = Math.max(1, Math.ceil(filteredItems.length / pageSize));
-  const safePage = Math.min(page, pageCount);
-  const currentRows = filteredItems.slice((safePage - 1) * pageSize, safePage * pageSize);
+  const pageCount = Math.max(1, Math.ceil(total / pageSize));
+  const safePage = loadedPage;
+  const currentRows = items;
   const selectedSet = useMemo(() => new Set(selectedPaths), [selectedPaths]);
-  const selectedCount = deleteMode === "filtered" ? items.length : deleteMode === "byDate" ? 0 : selectedPaths.length;
+  const selectedCount = deleteMode === "filtered" ? total : deleteMode === "byDate" ? 0 : selectedPaths.length;
   const currentPageSelected = currentRows.length > 0 && currentRows.every((item) => selectedSet.has(imageKey(item)));
-  const allSelected = filteredItems.length > 0 && filteredItems.every((item) => selectedSet.has(imageKey(item)));
+  const allSelected = total > 0 && selectedPaths.length === total;
 
-  const loadImages = async () => {
+  const loadImages = useCallback(async () => {
+    const requestId = ++pageRequest.current;
     setIsLoading(true);
     try {
       const [data, tagsData] = await Promise.all([
-        fetchManagedImages({ start_date: startDate, end_date: endDate }),
+        fetchManagedImagePage(filters, page, pageSize),
         fetchImageTags(),
       ]);
+      if (requestId !== pageRequest.current) return;
       setItems(data.items);
+      setTotal(data.total);
+      setUnfilteredTotal(data.unfiltered_total);
+      setLoadedPage(data.page);
       setAllTags(tagsData.tags);
-      setSelectedPaths((current) => current.filter((path) => data.items.some((item) => imageKey(item) === path)));
-      setPage(1);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "加载图片失败");
+      if (requestId === pageRequest.current) {
+        setItems([]);
+        setTotal(0);
+        setUnfilteredTotal(0);
+        toast.error(error instanceof Error ? error.message : "加载图片失败");
+      }
     } finally {
-      setIsLoading(false);
+      if (requestId === pageRequest.current) setIsLoading(false);
     }
-  };
+  }, [filters, page]);
+
+  async function openImage(item: ManagedImage) {
+    const requestId = ++lightboxRequest.current;
+    setLightboxItems(items);
+    setLightboxPath(item.rel);
+    if (total <= items.length) return;
+    try {
+      const data = await fetchManagedImages(filters);
+      if (requestId === lightboxRequest.current && data.items.some((entry) => entry.rel === item.rel)) {
+        setLightboxItems(data.items);
+      }
+    } catch {
+      if (requestId === lightboxRequest.current) toast.error("其他图片暂未加载，可继续查看当前页");
+    }
+  }
+
+  function clearSelection() {
+    selectionRequest.current++;
+    setSelectingAll(false);
+    setSelectedPaths([]);
+  }
+
+  function resetSelection() {
+    clearSelection();
+    setPage(1);
+  }
+
+  async function toggleAllImages(checked: boolean) {
+    const requestId = ++selectionRequest.current;
+    if (!checked) {
+      setSelectingAll(false);
+      setSelectedPaths([]);
+      return;
+    }
+    setSelectingAll(true);
+    try {
+      const data = await fetchManagedImages(filters);
+      if (requestId === selectionRequest.current) setSelectedPaths(data.items.map(imageKey));
+    } catch (error) {
+      if (requestId === selectionRequest.current) toast.error(error instanceof Error ? error.message : "选择图片失败");
+    } finally {
+      if (requestId === selectionRequest.current) setSelectingAll(false);
+    }
+  }
 
   const closeDialog = useCallback(() => {
     setDialogVisible(false);
@@ -153,9 +210,9 @@ function ImageManagerContent() {
     setIsDeleting(true);
     try {
       await deleteManagedImages({ paths: [deleteTarget.rel] });
-      setItems((prev) => prev.filter((item) => item.rel !== deleteTarget.rel));
       setSelectedPaths((prev) => prev.filter((p) => p !== imageKey(deleteTarget)));
       toast.success("图片已删除");
+      setRevision((value) => value + 1);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "删除失败");
     } finally {
@@ -167,9 +224,10 @@ function ImageManagerContent() {
   const handleSetTags = async (item: ManagedImage, tags: string[]) => {
     try {
       const result = await setImageTags(item.rel, tags);
-      setItems((prev) => prev.map((i) => i.rel === item.rel ? { ...i, tags: result.tags } : i));
-      const tagsData = await fetchImageTags();
-      setAllTags(tagsData.tags);
+      if (selectedTags.some((tag) => !result.tags.includes(tag))) {
+        setSelectedPaths((previous) => previous.filter((path) => path !== imageKey(item)));
+      }
+      setRevision((value) => value + 1);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "设置标签失败");
     }
@@ -193,7 +251,7 @@ function ImageManagerContent() {
 
   const toggleFilterTag = (tag: string) => {
     setSelectedTags((prev) => prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]);
-    setPage(1);
+    resetSelection();
   };
 
   const [pressingTag, setPressingTag] = useState<string | null>(null);
@@ -204,11 +262,12 @@ function ImageManagerContent() {
     try {
       const result = await deleteImageTag(tag);
       setAllTags((prev) => prev.filter((t) => t !== tag));
-      setSelectedTags((prev) => prev.filter((t) => t !== tag));
-      setItems((prev) => prev.map((item) => ({
-        ...item,
-        tags: (item.tags ?? []).filter((t) => t !== tag),
-      })));
+      if (selectedTags.includes(tag)) {
+        setSelectedTags((prev) => prev.filter((t) => t !== tag));
+        resetSelection();
+      } else {
+        setRevision((value) => value + 1);
+      }
       toast.success(`标签"${tag}"已删除，影响 ${result.removed_from} 张图片`);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "删除标签失败");
@@ -235,6 +294,7 @@ function ImageManagerContent() {
     setStartDate("");
     setEndDate("");
     setSelectedTags([]);
+    resetSelection();
   };
 
   const togglePaths = (paths: string[], checked: boolean) => {
@@ -248,8 +308,8 @@ function ImageManagerContent() {
       const data = await deleteManagedImages(deleteMode === "filtered" ? { start_date: startDate, end_date: endDate, all_matching: true } : { paths: selectedPaths });
       toast.success(`已删除 ${data.removed} 张图片`);
       setDeleteMode(null);
-      setSelectedPaths([]);
-      await loadImages();
+      clearSelection();
+      setRevision((value) => value + 1);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "删除图片失败");
     } finally {
@@ -258,7 +318,7 @@ function ImageManagerContent() {
   };
 
   const handleBatchDownload = async () => {
-    const paths = deleteMode === "filtered" ? items.map((item) => item.rel) : selectedPaths;
+    const paths = selectedPaths;
     if (paths.length === 0) return;
     setIsDownloading(true);
     try {
@@ -277,13 +337,14 @@ function ImageManagerContent() {
 
   useEffect(() => {
     void loadImages();
-  }, [startDate, endDate]);
+    return () => { pageRequest.current++; };
+  }, [loadImages, revision]);
 
   return (
     <section className="admin-page space-y-5">
       <h1 className="sr-only">图片管理</h1>
       <div role="group" aria-label="图片筛选" className="flex flex-wrap items-center gap-2">
-        <DateRangeFilter startDate={startDate} endDate={endDate} onChange={(start, end) => { setStartDate(start); setEndDate(end); }} />
+        <DateRangeFilter startDate={startDate} endDate={endDate} onChange={(start, end) => { setStartDate(start); setEndDate(end); resetSelection(); }} />
         <Button variant="outline" onClick={clearFilters} className="page-toolbar-control rounded-[10px] border-border bg-card px-4 text-foreground shadow-none">
           清除筛选条件
         </Button>
@@ -444,7 +505,8 @@ function ImageManagerContent() {
                   toast.success(`已删除 ${r.removed} 张图片`);
                   setDeleteMode(null);
                   void loadStorage();
-                  void loadImages();
+                  clearSelection();
+                  setRevision((value) => value + 1);
                 } catch { toast.error("删除失败"); }
                 finally { setIsDeleting(false); }
               }}>
@@ -460,14 +522,14 @@ function ImageManagerContent() {
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 px-5 py-4">
             <div className="flex flex-wrap items-center gap-3 text-sm text-stone-600">
               <ImageIcon className="size-4" />
-              共 {filteredItems.length} 张
-              {selectedTags.length > 0 ? <span className="text-stone-400">（筛选自 {items.length} 张）</span> : null}
+              共 {total} 张
+              {selectedTags.length > 0 ? <span className="text-stone-400">（筛选自 {unfilteredTotal} 张）</span> : null}
               <label className="flex items-center gap-2">
-                <Checkbox className={IMAGE_MANAGER_CHECKBOX_CLASS} checked={currentPageSelected} disabled={currentRows.length === 0} onCheckedChange={(checked) => togglePaths(currentRows.map(imageKey), Boolean(checked))} />
+                <Checkbox className={IMAGE_MANAGER_CHECKBOX_CLASS} checked={currentPageSelected} disabled={currentRows.length === 0 || isLoading || selectingAll} onCheckedChange={(checked) => togglePaths(currentRows.map(imageKey), Boolean(checked))} />
                 本页全选
               </label>
               <label className="flex items-center gap-2">
-                <Checkbox className={IMAGE_MANAGER_CHECKBOX_CLASS} checked={allSelected} disabled={filteredItems.length === 0} onCheckedChange={(checked) => togglePaths(filteredItems.map(imageKey), Boolean(checked))} />
+                <Checkbox className={IMAGE_MANAGER_CHECKBOX_CLASS} checked={allSelected} disabled={total === 0 || isLoading || selectingAll} onCheckedChange={(checked) => void toggleAllImages(Boolean(checked))} />
                 全选结果
               </label>
               {selectedPaths.length > 0 ? <span>已选 {selectedPaths.length} 张</span> : null}
@@ -477,7 +539,7 @@ function ImageManagerContent() {
                 <RefreshCw className={`size-4 ${isLoading ? "animate-spin" : ""}`} />
                 刷新
               </Button>
-              <button type="button" className="text-sm text-stone-500 hover:text-stone-900 disabled:text-stone-300" onClick={() => setSelectedPaths([])} disabled={selectedPaths.length === 0 || isDeleting}>
+              <button type="button" className="text-sm text-stone-500 hover:text-stone-900 disabled:text-stone-300" onClick={clearSelection} disabled={selectedPaths.length === 0 || isDeleting}>
                 取消选择
               </button>
               <Button variant="outline" className="h-8 rounded-lg border-stone-200 bg-white px-3 text-stone-600 hover:bg-stone-50" onClick={() => void handleBatchDownload()} disabled={selectedPaths.length === 0 || isDownloading || isDeleting}>
@@ -492,7 +554,6 @@ function ImageManagerContent() {
           </div>
           <ul aria-label="图片列表" className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,clamp(8rem,17vw,13rem)),1fr))]">
             {currentRows.map((item) => {
-              const imageIndex = filteredItems.findIndex((row) => row.url === item.url);
               return (
               <li key={item.rel} className="group min-w-0 border-r border-b border-stone-100 p-2 transition hover:bg-stone-50 sm:p-2.5 dark:hover:bg-white/5">
                 <div className="relative">
@@ -500,14 +561,13 @@ function ImageManagerContent() {
                     type="button"
                     className="relative block aspect-square w-full cursor-zoom-in overflow-hidden rounded-lg bg-stone-100 text-left"
                     aria-label={`查看大图 ${item.name}`}
-                    onClick={() => {
-                      setLightboxIndex(imageIndex);
-                      setLightboxOpen(true);
-                    }}
+                    onClick={() => void openImage(item)}
                   >
                     <img
                       src={item.thumbnail_url || item.url}
                       alt={item.name}
+                      loading="lazy"
+                      decoding="async"
                       className="h-full w-full object-cover transition group-hover:scale-[1.02]"
                       onError={(event) => {
                         if (event.currentTarget.src !== item.url) {
@@ -523,6 +583,7 @@ function ImageManagerContent() {
                     type="button"
                     className="absolute top-2 right-2 z-10 inline-flex size-7 items-center justify-center rounded-full bg-black/50 text-white opacity-100 transition hover:bg-red-600 sm:opacity-0 sm:group-hover:opacity-100"
                     title="删除图片"
+                    disabled={isLoading}
                     onClick={(e) => {
                       e.stopPropagation();
                       openDeleteDialog(item);
@@ -563,7 +624,7 @@ function ImageManagerContent() {
                         <Copy className="size-4" />
                       </Button>
                     </div>
-                    <Checkbox aria-label={`选择图片 ${item.name}`} className={IMAGE_MANAGER_CHECKBOX_CLASS} checked={selectedSet.has(imageKey(item))} onCheckedChange={(checked) => togglePaths([imageKey(item)], Boolean(checked))} />
+                    <Checkbox aria-label={`选择图片 ${item.name}`} className={IMAGE_MANAGER_CHECKBOX_CLASS} checked={selectedSet.has(imageKey(item))} disabled={isLoading || selectingAll} onCheckedChange={(checked) => togglePaths([imageKey(item)], Boolean(checked))} />
                   </div>
                   <div className="flex flex-wrap items-center gap-1">
                     {(item.tags ?? []).map((tag) => (
@@ -642,16 +703,16 @@ function ImageManagerContent() {
           </ul>
           {pageCount > 1 ? (
             <div className="flex items-center justify-end gap-2 border-t border-stone-100 px-4 py-3 text-sm text-stone-500">
-              <span>第 {safePage} / {pageCount} 页，共 {filteredItems.length} 张</span>
-              <Button variant="outline" size="icon" className="size-9 rounded-lg border-stone-200 bg-white" disabled={safePage <= 1} onClick={() => setPage((value) => Math.max(1, value - 1))}>
+              <span>第 {safePage} / {pageCount} 页，共 {total} 张</span>
+              <Button variant="outline" size="icon" className="size-9 rounded-lg border-stone-200 bg-white" disabled={isLoading || safePage <= 1} aria-label="上一页" onClick={() => setPage(safePage - 1)}>
                 <ChevronLeft className="size-4" />
               </Button>
-              <Button variant="outline" size="icon" className="size-9 rounded-lg border-stone-200 bg-white" disabled={safePage >= pageCount} onClick={() => setPage((value) => Math.min(pageCount, value + 1))}>
+              <Button variant="outline" size="icon" className="size-9 rounded-lg border-stone-200 bg-white" disabled={isLoading || safePage >= pageCount} aria-label="下一页" onClick={() => setPage(safePage + 1)}>
                 <ChevronRight className="size-4" />
               </Button>
             </div>
           ) : null}
-          {!isLoading && filteredItems.length === 0 ? <div className="px-6 py-14 text-center text-sm text-stone-500">没有找到图片</div> : null}
+          {!isLoading && total === 0 ? <div className="px-6 py-14 text-center text-sm text-stone-500">没有找到图片</div> : null}
         </CardContent>
       </Card>
 
@@ -694,10 +755,16 @@ function ImageManagerContent() {
 
       <ImageLightbox
         images={lightboxImages}
-        currentIndex={lightboxIndex}
-        open={lightboxOpen}
-        onOpenChange={setLightboxOpen}
-        onIndexChange={setLightboxIndex}
+        currentIndex={Math.max(0, lightboxImages.findIndex((image) => image.id === lightboxPath))}
+        open={Boolean(lightboxPath)}
+        onOpenChange={(open) => {
+          if (!open) {
+            lightboxRequest.current++;
+            setLightboxPath("");
+            setLightboxItems([]);
+          }
+        }}
+        onIndexChange={(index) => setLightboxPath(lightboxImages[index].id)}
       />
       <Dialog open={deleteMode === "selected" || deleteMode === "filtered"} onOpenChange={(open) => (!open ? setDeleteMode(null) : null)}>
         <DialogContent showCloseButton={false} className="rounded-2xl p-6">

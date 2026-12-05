@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, ImageIcon, LoaderCircle, RefreshCw, Search, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -14,7 +14,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { cleanupAccountLogs, deleteSystemLogs, fetchSystemLogs, type SystemLog } from "@/lib/api";
+import { cleanupAccountLogs, deleteSystemLogs, fetchSystemLog, fetchSystemLogIds, fetchSystemLogPage, type SystemLog } from "@/lib/api";
 import { useAuthGuard } from "@/lib/use-auth-guard";
 
 const LogType = {
@@ -60,46 +60,98 @@ function LogsContent() {
   const [lightboxIndex, setLightboxIndex] = useState(0);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [page, setPage] = useState(1);
+  const [loadedPage, setLoadedPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [revision, setRevision] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
+  const [selectingAll, setSelectingAll] = useState(false);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState("");
+  const pageRequest = useRef(0);
+  const selectionRequest = useRef(0);
+  const detailRequest = useRef(0);
   const [isDeleting, setIsDeleting] = useState(false);
   const [isCleaning, setIsCleaning] = useState(false);
   const [cleanupDays, setCleanupDays] = useState("30");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [deletingItems, setDeletingItems] = useState<SystemLog[]>([]);
+  const [deletingIds, setDeletingIds] = useState<string[]>([]);
   const detailUrls = getUrls(detailLog);
   const detailImages = detailUrls.map((url, index) => ({ id: `${index}`, src: toSameOriginUrl(url) }));
   const isCallLog = type === LogType.Call;
   const pageSize = 10;
-  const pageCount = Math.max(1, Math.ceil(items.length / pageSize));
-  const safePage = Math.min(page, pageCount);
-  const currentRows = items.slice((safePage - 1) * pageSize, safePage * pageSize);
+  const pageCount = Math.max(1, Math.ceil(total / pageSize));
+  const safePage = loadedPage;
+  const currentRows = items;
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const currentPageSelected = currentRows.length > 0 && currentRows.every((item) => selectedSet.has(item.id));
-  const allSelected = items.length > 0 && items.every((item) => selectedSet.has(item.id));
+  const allSelected = total > 0 && selectedIds.length === total;
+  const filters = useMemo(() => ({ type, start_date: startDate, end_date: endDate }), [type, startDate, endDate]);
 
-  const loadLogs = async () => {
+  const loadLogs = useCallback(async () => {
+    const requestId = ++pageRequest.current;
     setIsLoading(true);
     try {
-      const data = await fetchSystemLogs({ type, start_date: startDate, end_date: endDate });
+      const data = await fetchSystemLogPage(filters, page, pageSize);
+      if (requestId !== pageRequest.current) return;
       setItems(data.items);
-      setSelectedIds((current) => current.filter((id) => data.items.some((item) => item.id === id)));
-      setPage(1);
+      setTotal(data.total);
+      setLoadedPage(data.page);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "加载日志失败");
+      if (requestId === pageRequest.current) {
+        setItems([]);
+        setTotal(0);
+        toast.error(error instanceof Error ? error.message : "加载日志失败");
+      }
     } finally {
-      setIsLoading(false);
+      if (requestId === pageRequest.current) setIsLoading(false);
     }
-  };
+  }, [filters, page]);
 
-  const clearFilters = () => {
+  function clearSelection() {
+    selectionRequest.current++;
+    setSelectingAll(false);
+    setSelectedIds([]);
+  }
+
+  function clearFilters() {
     setStartDate("");
     setEndDate("");
-  };
+    setPage(1);
+    clearSelection();
+  }
 
-  const openDetail = (item: SystemLog) => {
+  async function toggleAllLogs(checked: boolean) {
+    if (!checked) {
+      clearSelection();
+      return;
+    }
+    const requestId = ++selectionRequest.current;
+    setSelectingAll(true);
+    try {
+      const { ids } = await fetchSystemLogIds(filters);
+      if (requestId === selectionRequest.current) setSelectedIds(ids);
+    } catch (error) {
+      if (requestId === selectionRequest.current) toast.error(error instanceof Error ? error.message : "选择日志失败");
+    } finally {
+      if (requestId === selectionRequest.current) setSelectingAll(false);
+    }
+  }
+
+  async function openDetail(item: SystemLog) {
+    const requestId = ++detailRequest.current;
     setDetailLog(item);
     setDetailOpen(true);
-  };
+    setDetailLoading(true);
+    setDetailError("");
+    try {
+      const data = await fetchSystemLog(item.id);
+      if (requestId === detailRequest.current) setDetailLog(data.item);
+    } catch (error) {
+      if (requestId === detailRequest.current) setDetailError(error instanceof Error ? error.message : "加载日志详情失败");
+    } finally {
+      if (requestId === detailRequest.current) setDetailLoading(false);
+    }
+  }
 
   const openLogImage = (item: SystemLog, index: number) => {
     setDetailLog(item);
@@ -112,19 +164,19 @@ function LogsContent() {
   };
 
   const confirmDelete = async () => {
-    const ids = deletingItems.map((item) => item.id);
+    const ids = deletingIds;
     if (ids.length === 0) return;
     setIsDeleting(true);
     try {
       const data = await deleteSystemLogs(ids);
       toast.success(`已删除 ${data.removed} 条日志`);
-      setDeletingItems([]);
+      setDeletingIds([]);
       setSelectedIds((current) => current.filter((id) => !ids.includes(id)));
       if (detailLog && ids.includes(detailLog.id)) {
         setDetailOpen(false);
         setDetailLog(null);
       }
-      await loadLogs();
+      setRevision((value) => value + 1);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "删除日志失败");
     } finally {
@@ -142,7 +194,8 @@ function LogsContent() {
     try {
       const data = await cleanupAccountLogs(days);
       toast.success(`已清理 ${data.removed} 条账号管理日志`);
-      await loadLogs();
+      clearSelection();
+      setRevision((value) => value + 1);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "清理日志失败");
     } finally {
@@ -152,20 +205,21 @@ function LogsContent() {
 
   useEffect(() => {
     void loadLogs();
-  }, [type, startDate, endDate]);
+    return () => { pageRequest.current++; };
+  }, [loadLogs, revision]);
 
   return (
     <section className="admin-page space-y-5">
       <h1 className="sr-only">日志管理</h1>
       <div role="group" aria-label="日志筛选" className="flex flex-wrap items-center gap-2">
-        <Select value={type} onValueChange={setType}>
+        <Select value={type} onValueChange={(value) => { setType(value); setPage(1); clearSelection(); }}>
           <SelectTrigger className="page-toolbar-control w-[150px] rounded-[10px] border-border bg-card shadow-none"><SelectValue /></SelectTrigger>
           <SelectContent>
             <SelectItem value={LogType.Call}>调用日志</SelectItem>
             <SelectItem value={LogType.Account}>账号管理日志</SelectItem>
           </SelectContent>
         </Select>
-        <DateRangeFilter startDate={startDate} endDate={endDate} onChange={(start, end) => { setStartDate(start); setEndDate(end); }} />
+        <DateRangeFilter startDate={startDate} endDate={endDate} onChange={(start, end) => { setStartDate(start); setEndDate(end); setPage(1); clearSelection(); }} />
         <Button variant="outline" onClick={clearFilters} className="page-toolbar-control rounded-[10px] border-border bg-card px-4 text-foreground shadow-none">
           清除筛选条件
         </Button>
@@ -179,13 +233,13 @@ function LogsContent() {
         <CardContent className="p-0">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 px-5 py-4">
             <div className="flex flex-wrap items-center gap-3 text-sm text-stone-600">
-              <span>共 {items.length} 条</span>
+              <span>共 {total} 条</span>
               <label className="flex items-center gap-2">
-                <Checkbox checked={currentPageSelected} onCheckedChange={(checked) => toggleIds(currentRows.map((item) => item.id), Boolean(checked))} />
+                <Checkbox checked={currentPageSelected} disabled={isLoading || selectingAll} onCheckedChange={(checked) => toggleIds(currentRows.map((item) => item.id), Boolean(checked))} />
                 本页全选
               </label>
               <label className="flex items-center gap-2">
-                <Checkbox checked={allSelected} onCheckedChange={(checked) => toggleIds(items.map((item) => item.id), Boolean(checked))} />
+                <Checkbox checked={allSelected} disabled={total === 0 || isLoading || selectingAll} onCheckedChange={(checked) => void toggleAllLogs(Boolean(checked))} />
                 全选结果
               </label>
               {selectedIds.length > 0 ? <span>已选 {selectedIds.length} 条</span> : null}
@@ -206,10 +260,10 @@ function LogsContent() {
                 <RefreshCw className={`size-4 ${isLoading ? "animate-spin" : ""}`} />
                 刷新
               </Button>
-              <button type="button" className="text-sm text-stone-500 hover:text-stone-900 disabled:text-stone-300" onClick={() => setSelectedIds([])} disabled={selectedIds.length === 0 || isDeleting}>
+              <button type="button" className="text-sm text-stone-500 hover:text-stone-900 disabled:text-stone-300" onClick={clearSelection} disabled={selectedIds.length === 0 || isDeleting}>
                 取消选择
               </button>
-              <Button variant="outline" className="h-8 rounded-lg border-rose-200 bg-white px-3 text-rose-600 hover:bg-rose-50" onClick={() => setDeletingItems(items.filter((item) => selectedSet.has(item.id)))} disabled={selectedIds.length === 0 || isDeleting}>
+              <Button variant="outline" className="h-8 rounded-lg border-rose-200 bg-white px-3 text-rose-600 hover:bg-rose-50" onClick={() => setDeletingIds(selectedIds)} disabled={selectedIds.length === 0 || isDeleting}>
                 <Trash2 className="size-4" />
                 删除所选
               </Button>
@@ -236,7 +290,7 @@ function LogsContent() {
                   return (
                     <TableRow key={item.id} className="text-stone-600">
                       <TableCell>
-                        <Checkbox checked={selectedSet.has(item.id)} onCheckedChange={(checked) => toggleIds([item.id], Boolean(checked))} />
+                        <Checkbox checked={selectedSet.has(item.id)} disabled={isLoading || selectingAll} onCheckedChange={(checked) => toggleIds([item.id], Boolean(checked))} />
                       </TableCell>
                       <TableCell className="whitespace-nowrap">{item.time}</TableCell>
                       <TableCell><Badge variant="secondary" className="rounded-md">{typeLabels[item.type] || item.type}</Badge></TableCell>
@@ -277,10 +331,10 @@ function LogsContent() {
                       <TableCell className="max-w-[420px] truncate text-stone-500">{item.summary || "-"}</TableCell>
                       <TableCell>
                         <div className="flex items-center gap-1">
-                          <Button variant="ghost" className="h-8 rounded-lg px-3 text-stone-600" onClick={() => openDetail(item)}>
+                          <Button variant="ghost" className="h-8 rounded-lg px-3 text-stone-600" onClick={() => void openDetail(item)}>
                             查看详情
                           </Button>
-                          <Button variant="ghost" className="h-8 rounded-lg px-3 text-rose-600 hover:bg-rose-50 hover:text-rose-700" onClick={() => setDeletingItems([item])}>
+                          <Button variant="ghost" className="h-8 rounded-lg px-3 text-rose-600 hover:bg-rose-50 hover:text-rose-700" disabled={isLoading} onClick={() => setDeletingIds([item.id])}>
                             删除
                           </Button>
                         </div>
@@ -293,23 +347,29 @@ function LogsContent() {
           </div>
           {!isLoading && items.length === 0 ? <div className="px-6 py-14 text-center text-sm text-stone-500">没有找到日志</div> : null}
           <div className="flex items-center justify-end gap-2 border-t border-stone-100 px-4 py-3 text-sm text-stone-500">
-            <span>第 {safePage} / {pageCount} 页，共 {items.length} 条</span>
-            <Button variant="outline" size="icon" className="size-9 rounded-lg border-stone-200 bg-white" disabled={safePage <= 1} onClick={() => setPage((value) => Math.max(1, value - 1))}>
+            <span>第 {safePage} / {pageCount} 页，共 {total} 条</span>
+            <Button variant="outline" size="icon" className="size-9 rounded-lg border-stone-200 bg-white" disabled={isLoading || safePage <= 1} aria-label="上一页" onClick={() => setPage(safePage - 1)}>
               <ChevronLeft className="size-4" />
             </Button>
-            <Button variant="outline" size="icon" className="size-9 rounded-lg border-stone-200 bg-white" disabled={safePage >= pageCount} onClick={() => setPage((value) => Math.min(pageCount, value + 1))}>
+            <Button variant="outline" size="icon" className="size-9 rounded-lg border-stone-200 bg-white" disabled={isLoading || safePage >= pageCount} aria-label="下一页" onClick={() => setPage(safePage + 1)}>
               <ChevronRight className="size-4" />
             </Button>
           </div>
         </CardContent>
       </Card>
-      <Dialog open={detailOpen} onOpenChange={setDetailOpen}>
+      <Dialog open={detailOpen} onOpenChange={(open) => {
+        if (!open) detailRequest.current++;
+        setDetailOpen(open);
+      }}>
         <DialogContent className="flex max-h-[88dvh] w-11/12 max-w-[920px] flex-col gap-0 overflow-hidden rounded-2xl border-border p-0">
           <DialogHeader className="shrink-0 border-b border-border py-4 pr-14 pl-4 sm:pl-6">
             <DialogTitle>日志详情</DialogTitle>
             <DialogDescription>{detailLog?.summary || "调用记录"} · {detailLog?.time}</DialogDescription>
           </DialogHeader>
           <div className="min-h-0 min-w-0 space-y-4 overflow-y-auto px-4 py-4 sm:px-6">
+            {detailLoading ? <p role="status">正在加载日志详情…</p> : detailError ? (
+              <p role="alert" className="text-destructive">{detailError}</p>
+            ) : <>
             <dl className="grid gap-x-5 gap-y-3 rounded-xl border border-border bg-card p-4 text-sm sm:grid-cols-2">
               {Object.entries(detailLog?.detail || {})
                 .filter(([key, value]) => key !== "urls" && typeof value !== "object")
@@ -344,6 +404,7 @@ function LogsContent() {
                 {JSON.stringify(detailLog?.detail || {}, null, 2)}
               </pre>
             </details>
+            </>}
           </div>
         </DialogContent>
       </Dialog>
@@ -354,19 +415,19 @@ function LogsContent() {
         onOpenChange={setLightboxOpen}
         onIndexChange={setLightboxIndex}
       />
-      <Dialog open={deletingItems.length > 0} onOpenChange={(open) => (!open ? setDeletingItems([]) : null)}>
+      <Dialog open={deletingIds.length > 0} onOpenChange={(open) => (!open ? setDeletingIds([]) : null)}>
         <DialogContent showCloseButton={false} className="rounded-2xl p-6">
           <DialogHeader className="gap-2">
-            <DialogTitle>{deletingItems.length === 1 ? "删除日志" : "删除所选日志"}</DialogTitle>
+            <DialogTitle>{deletingIds.length === 1 ? "删除日志" : "删除所选日志"}</DialogTitle>
             <DialogDescription className="text-sm leading-6">
-              确认删除 {deletingItems.length} 条日志吗？删除后无法恢复。
+              确认删除 {deletingIds.length} 条日志吗？删除后无法恢复。
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" className="rounded-xl" onClick={() => setDeletingItems([])} disabled={isDeleting}>
+            <Button variant="outline" className="rounded-xl" onClick={() => setDeletingIds([])} disabled={isDeleting}>
               取消
             </Button>
-            <Button className="rounded-xl bg-rose-600 text-white hover:bg-rose-700" onClick={() => void confirmDelete()} disabled={isDeleting || deletingItems.length === 0}>
+            <Button className="rounded-xl bg-rose-600 text-white hover:bg-rose-700" onClick={() => void confirmDelete()} disabled={isDeleting || deletingIds.length === 0}>
               {isDeleting ? <LoaderCircle className="size-4 animate-spin" /> : null}
               确认删除
             </Button>

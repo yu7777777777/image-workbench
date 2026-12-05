@@ -45,5 +45,9 @@ export function createAgentConversationPersistence(
     }
   }
 
-  return { schedule, flush }
+  const markStored = (conversations: AgentConversation[]) => {
+    stored = new Map(conversations.map((conversation) => [conversation.id, conversation]))
+  }
+
+  return { schedule, flush, markStored }
 }

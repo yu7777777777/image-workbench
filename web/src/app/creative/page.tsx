@@ -206,7 +206,7 @@ function CreativeMasonry({ items, pending, showKindLabel = true, onOpen, onFavor
           <button type="button" aria-label={item.display_title} onClick={() => onOpen(item)} className="block w-full text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
             {item.example_ids.length ? <>
               <CreativeImage source={{ itemId: item.id, exampleId: item.example_ids[0], revision: item.updated_at }}
-                alt="" className="block h-auto w-full" />
+                thumbnail lazy alt="" className="block h-auto w-full" />
               {(item.example_ids.length > 1 || (item.kind === "asset" && item.asset_category)) && (
                 <div className="absolute top-2 left-2 flex flex-wrap items-center gap-1 pr-11">
                   {item.kind === "asset" && item.asset_category && (

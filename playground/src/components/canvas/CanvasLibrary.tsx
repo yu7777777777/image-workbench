@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { CanvasNode } from '../../types'
 import { useStore } from '../../store'
+import { useCreativeCoverThumbnail } from '../../hooks/useCreativeCoverThumbnail'
 import { isPoolBuild } from '../../lib/accountPool'
 import {
   ensureImageCached,
@@ -18,7 +19,6 @@ import {
 import {
   ASSET_CATEGORY_OPTIONS,
   fetchCreative,
-  fetchCreativeCover,
   getAssetCategoryLabel,
   normalizeCreativeTags,
   type AssetCategory,
@@ -151,31 +151,15 @@ function SharedAssetCard({
   showCategoryBadge: boolean
   onAdd: () => void
 }) {
-  const [url, setUrl] = useState('')
+  const { previewRef, src: url } = useCreativeCoverThumbnail(item)
   const catLabel = getAssetCategoryLabel(item.asset_category)
-
-  useEffect(() => {
-    if (!item.has_cover) return
-    const controller = new AbortController()
-    let objectUrl = ''
-    void fetchCreativeCover(item.id, controller.signal)
-      .then((blob) => {
-        if (controller.signal.aborted) return
-        objectUrl = URL.createObjectURL(blob)
-        setUrl(objectUrl)
-      })
-      .catch(() => {})
-    return () => {
-      controller.abort()
-      if (objectUrl) URL.revokeObjectURL(objectUrl)
-    }
-  }, [item.has_cover, item.id])
 
   return (
     <div className="canvas-library-card">
       <div className="canvas-library-card-thumb">
         <button
           type="button"
+          ref={previewRef}
           className="canvas-library-image"
           title={`${item.display_title}（点击或拖入画布）`}
           draggable

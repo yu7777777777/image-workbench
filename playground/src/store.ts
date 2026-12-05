@@ -1491,8 +1491,8 @@ export async function initStore() {
   await migrateLegacyDbToOwner()
   applyQueuedWorkbenchSettings(useStore.getState().setSettings)
   const legacyAgentConversations = normalizeAgentConversations(useStore.getState().agentConversations)
-  const storedTasks = await getAllTasks()
-  const storedAgentConversations = normalizeAgentConversations(await getAllAgentConversations())
+  const [storedTasks, savedAgentConversations] = await Promise.all([getAllTasks(), getAllAgentConversations()])
+  const storedAgentConversations = normalizeAgentConversations(savedAgentConversations)
   let loadedAgentConversations = mergePersistedAgentConversations(storedAgentConversations, legacyAgentConversations)
   const currentAgentConversations = normalizeAgentConversations(useStore.getState().agentConversations)
   loadedAgentConversations = mergePersistedAgentConversations(loadedAgentConversations, currentAgentConversations)
@@ -1514,6 +1514,7 @@ export async function initStore() {
       }
     })
     await replaceStoredAgentConversations(loadedAgentConversations)
+    agentConversationPersistence.markStored(loadedAgentConversations)
   } else {
     useStore.setState({ agentConversationsLoaded: true })
   }

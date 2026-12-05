@@ -97,6 +97,29 @@ afterEach(async () => {
 })
 
 describe('CreativeAssetControl', () => {
+  it('only requests thumbnails when a tile nears the scroll viewport', async () => {
+    const callbacks = new Map<Element, IntersectionObserverCallback>()
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(private callback: IntersectionObserverCallback) {}
+      observe(target: Element) { callbacks.set(target, this.callback) }
+      disconnect() {}
+    })
+    try {
+      await act(async () => root.render(<CreativeAssetControl />))
+      const openButton = container.querySelector<HTMLButtonElement>('button')!
+      await act(async () => openButton.click())
+      expect(callbacks.size).toBe(2)
+      expect(mocks.fetchCreativeCover).not.toHaveBeenCalled()
+
+      const [tile, visible] = [...callbacks.entries()][0]
+      await act(async () => visible([{ target: tile, isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver))
+      expect(mocks.fetchCreativeCover).toHaveBeenCalledExactlyOnceWith('asset-with-text', expect.any(AbortSignal), true)
+      expect(mocks.fetchCreativeItemImages).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('imports prompt text by default without fetching reference images', async () => {
     await act(async () => root.render(<CreativeAssetControl />))
     const openBtn = container.querySelector<HTMLButtonElement>('button')!

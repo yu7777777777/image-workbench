@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { appendCreativeText, blobToDataUrl, fetchCreativeCover, normalizeCreativeTags, type CreativeItem } from '../../lib/creativeLibrary'
 import { storeImage } from '../../lib/db'
 import { cacheImage } from '../../lib/imageCache'
+import { useCreativeCoverThumbnail } from '../../hooks/useCreativeCoverThumbnail'
 import { useCreativePresets } from '../../hooks/useCreativePresets'
 import { useStore } from '../../store'
 import { FavoriteIcon } from '../icons'
@@ -165,24 +166,10 @@ function PromptPicker({ onClose }: { onClose: () => void }) {
 }
 
 function PromptPreviewTile({ item, disabled, onSelect }: { item: CreativeItem; disabled?: boolean; onSelect: () => void }) {
-  const [src, setSrc] = useState('')
+  const { previewRef, src } = useCreativeCoverThumbnail(item)
   const tags = normalizeCreativeTags(item.tags)
-  useEffect(() => {
-    if (!item.has_cover) return
-    const controller = new AbortController()
-    let url = ''
-    void fetchCreativeCover(item.id, controller.signal).then((blob) => {
-      if (controller.signal.aborted) return
-      url = URL.createObjectURL(blob)
-      setSrc(url)
-    }).catch(() => {})
-    return () => {
-      controller.abort()
-      if (url) URL.revokeObjectURL(url)
-    }
-  }, [item.has_cover, item.id])
   return (
-    <button type="button" disabled={disabled} aria-label={`使用提示词 ${item.display_title}`} title={item.display_title} onClick={onSelect}
+    <button ref={previewRef} type="button" disabled={disabled} aria-label={`使用提示词 ${item.display_title}`} title={item.display_title} onClick={onSelect}
       className="studio-prompt-preview-tile relative aspect-[3/2] overflow-hidden rounded-xl border text-left transition-colors disabled:opacity-60">
       {src ? (
         <>

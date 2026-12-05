@@ -150,8 +150,26 @@ def cleanup_image_thumbnails() -> int:
     _cleanup_empty_dirs(thumbnails_root)
     return removed
 
-def list_images(base_url: str, start_date: str = "", end_date: str = "") -> dict[str, object]:
+def list_images(
+    base_url: str,
+    start_date: str = "",
+    end_date: str = "",
+    *,
+    tags: tuple[str, ...] = (),
+    page: int | None = None,
+    page_size: int = 12,
+    compact: bool = False,
+) -> dict[str, object]:
     all_tags = load_tags()
+    rows = image_storage_service.list_items(base_url, start_date, end_date)
+    unfiltered_total = len(rows)
+    if tags:
+        rows = [row for row in rows if all(tag in all_tags.get(str(row["path"]), []) for tag in tags)]
+    total = len(rows)
+    if page is not None:
+        page = min(page, max(1, (total + page_size - 1) // page_size))
+        start = (page - 1) * page_size
+        rows = rows[start : start + page_size]
     items = [
         {
             **item,
@@ -159,8 +177,12 @@ def list_images(base_url: str, start_date: str = "", end_date: str = "") -> dict
             "thumbnail_url": thumbnail_url(base_url, str(item["path"])),
             "tags": all_tags.get(str(item["path"]), []),
         }
-        for item in image_storage_service.list_items(base_url, start_date, end_date)
+        for item in rows
     ]
+    if page is not None:
+        return {"items": items, "total": total, "page": page, "unfiltered_total": unfiltered_total}
+    if compact:
+        return {"items": items}
     groups: dict[str, list[dict[str, object]]] = {}
     for item in items:
         groups.setdefault(str(item["date"]), []).append(item)
