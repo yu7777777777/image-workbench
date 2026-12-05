@@ -37,6 +37,7 @@ export interface CallApiOptions {
   /** 透明笔迹图层 PNG 的 data URL 列表，对应 multipart 的 markup 文件字段（JSON 请求不支持） */
   markupOverlays?: string[]
   skipCodexCliSizePrompt?: boolean
+  poolTaskId?: string
   onFalRequestEnqueued?: (request: { requestId: string; endpoint: string }) => void
   onCustomTaskEnqueued?: (task: { taskId: string }) => void
   onPartialImage?: (partial: { image: string; partialImageIndex?: number; requestIndex?: number }) => void

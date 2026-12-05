@@ -1,6 +1,7 @@
 import { businessRequestUrl } from './businessRequests'
 import { DEFAULT_STREAM_PARTIAL_IMAGES, type ApiProfile, type CustomProviderDefinition, type CustomProviderPollMapping, type CustomProviderResultMapping, type CustomProviderSubmitMapping, type ImageApiResponse, type ImageResponseItem, type ResponsesApiResponse, type ResponsesOutputItem, type TaskParams } from '../types'
 import { dataUrlToBlob, imageDataUrlToPngBlob, maskDataUrlToPngBlob } from './canvasImage'
+import { blobToDataUrl } from './dataUrl'
 import { type ImageAnchorComment, type ImageMarkupStroke } from './imageApiShared'
 import { buildApiUrl, readClientDevProxyConfig, shouldUseApiProxy, shouldUseApiProxyForCredential } from './devProxy'
 import {
@@ -238,7 +239,12 @@ function parseResponsesImageResults(payload: ResponsesApiResponse, fallbackMime:
   return results
 }
 
-async function parseImagesApiResponse(payload: ImageApiResponse, mime: string, signal?: AbortSignal): Promise<CallApiResult> {
+async function parseImagesApiResponse(
+  payload: ImageApiResponse,
+  mime: string,
+  signal?: AbortSignal,
+  downloadImage = fetchImageUrlAsDataUrl,
+): Promise<CallApiResult> {
   const data = payload.data
   if (!Array.isArray(data) || !data.length) {
     const err = new Error('接口没有返回图片数据，请查看原始响应内容确认服务商实际返回的数据结构。如果使用的是中转或兼容接口，建议创建并使用「自定义服务商」配置。')
@@ -259,7 +265,7 @@ async function parseImagesApiResponse(payload: ImageApiResponse, mime: string, s
       }
 
       if (isHttpUrl(item.url) || isDataUrl(item.url)) {
-        images.push(await fetchImageUrlAsDataUrl(item.url, mime, signal))
+        images.push(await downloadImage(item.url, mime, signal))
         revisedPrompts.push(typeof item.revised_prompt === 'string' ? item.revised_prompt : undefined)
       }
     }
@@ -530,7 +536,8 @@ async function callImagesApiSingle(opts: CallApiOptions, profile: ApiProfile): P
   const isEdit = inputImageDataUrls.length > 0
   const mime = MIME_MAP[params.output_format] || 'image/png'
   const requestHeaders = createRequestHeaders(profile)
-  const keepAlive = isPoolProfileId(profile.id) && !profile.streamImages
+  const poolTaskId = isPoolProfileId(profile.id) ? opts.poolTaskId : undefined
+  const keepAlive = isPoolProfileId(profile.id) && !poolTaskId && !profile.streamImages
   if (keepAlive) requestHeaders.Accept = 'text/event-stream'
 
   const request = createImageRequestTimeout(profile.timeout, opts.signal)
@@ -559,10 +566,12 @@ async function callImagesApiSingle(opts: CallApiOptions, profile: ApiProfile): P
       if (params.n > 1) {
         formData.append('n', String(params.n))
       }
-      if (profile.responseFormatB64Json) {
+      if (poolTaskId) {
+        formData.append('client_task_id', poolTaskId)
+      } else if (profile.responseFormatB64Json) {
         formData.append('response_format', 'b64_json')
       }
-      if (profile.streamImages) {
+      if (profile.streamImages && !poolTaskId) {
         formData.append('stream', 'true')
         formData.append('partial_images', String(getStreamPartialImages(profile)))
       }
@@ -600,6 +609,9 @@ async function callImagesApiSingle(opts: CallApiOptions, profile: ApiProfile): P
       appendMarkupStrokesField(formData, opts.markupStrokes)
       await appendMarkupOverlayFields(formData, opts.markupOverlays)
 
+      if (poolTaskId) {
+        return await submitPoolImageTask(profile, poolTaskId, 'edits', formData, requestHeaders, params, signal)
+      }
       response = await fetch(businessRequestUrl(profile, 'edit_image'), {
         method: 'POST',
         headers: requestHeaders,
@@ -629,6 +641,12 @@ async function callImagesApiSingle(opts: CallApiOptions, profile: ApiProfile): P
       }
       if (params.n > 1) {
         body.n = params.n
+      }
+      if (poolTaskId) {
+        body.client_task_id = poolTaskId
+        return await submitPoolImageTask(profile, poolTaskId, 'generations', JSON.stringify(body), {
+          ...requestHeaders, 'Content-Type': 'application/json',
+        }, params, signal)
       }
       if (profile.responseFormatB64Json) {
         body.response_format = 'b64_json'
@@ -714,6 +732,97 @@ function isRecoverablePollingError(err: unknown): boolean {
 
 function isRetryablePollingStatus(status: number): boolean {
   return status === 408 || status === 429 || status >= 500
+}
+
+interface PoolImageTask extends Partial<ImageApiResponse> {
+  id: string
+  status: 'queued' | 'running' | 'success' | 'error'
+  error?: string
+}
+
+async function submitPoolImageTask(
+  profile: ApiProfile,
+  taskId: string,
+  operation: 'generations' | 'edits',
+  body: BodyInit,
+  headers: Record<string, string>,
+  params: TaskParams,
+  signal: AbortSignal,
+): Promise<CallApiResult> {
+  // A broken POST connection can still leave an accepted task. Query its ID
+  // before making any assumption about the submission.
+  let response: Response | undefined
+  try {
+    response = await fetch(new URL('/api/image-tasks/' + operation, profile.baseUrl), {
+      method: 'POST', body, headers, signal, cache: 'no-store',
+    })
+  } catch (error) {
+    signal.throwIfAborted()
+    if (!isRecoverablePollingError(error)) throw error
+  }
+  if (response && !response.ok && !isRetryablePollingStatus(response.status)) {
+    throw new Error(await getApiErrorMessage(response))
+  }
+  return getPoolQueuedImageResult(profile, taskId, params, signal)
+}
+
+async function fetchPoolImage(url: string, mime: string, signal?: AbortSignal): Promise<string> {
+  const response = await fetch(url, { cache: 'no-store', signal })
+  if (!response.ok) {
+    const action = isRetryablePollingStatus(response.status) ? '图片下载连接异常' : '图片下载失败'
+    throw new Error(action + '（HTTP ' + response.status + '）')
+  }
+  return blobToDataUrl(await response.blob(), mime)
+}
+
+export async function getPoolQueuedImageResult(
+  profile: ApiProfile,
+  taskId: string,
+  params: TaskParams,
+  signal: AbortSignal,
+): Promise<CallApiResult> {
+  const url = new URL('/api/image-tasks', profile.baseUrl)
+  url.searchParams.set('ids', taskId)
+  const headers = createRequestHeaders(profile)
+  const mime = MIME_MAP[params.output_format] || 'image/png'
+  const missingDeadline = Date.now() + 15_000
+  const pollInterval = 3_000
+
+  while (true) {
+    signal.throwIfAborted()
+    const request = createImageRequestTimeout(90, signal)
+    let task: PoolImageTask | undefined
+    let confirmedMissing = false
+    let responseError: string | undefined
+    try {
+      const response = await fetch(url, { headers, cache: 'no-store', signal: request.signal })
+      if (response.ok) {
+        const payload = await response.json() as { items: PoolImageTask[]; missing_ids: string[] }
+        if (!Array.isArray(payload?.items) || !Array.isArray(payload.missing_ids)) {
+          throw new Error('本站生图任务接口返回了无效的状态。')
+        }
+        task = payload.items.find((item) => item.id === taskId)
+        confirmedMissing = payload.missing_ids.includes(taskId)
+      } else if (!isRetryablePollingStatus(response.status)) {
+        responseError = await getApiErrorMessage(response)
+      }
+      if (task?.status === 'success') {
+        const { data = [], failed_requests } = task
+        return await parseImagesApiResponse({ data, failed_requests }, mime, request.signal, fetchPoolImage)
+      }
+    } catch (error) {
+      signal.throwIfAborted()
+      if (!(error instanceof TypeError) && !isRecoverablePollingError(error)) throw error
+    } finally {
+      request.clearTimeout()
+    }
+    if (responseError) throw new Error(responseError)
+    if (task?.status === 'error') throw new Error(task.error || '生图任务失败')
+    if (confirmedMissing && Date.now() >= missingDeadline) {
+      throw new Error('本站未找到这次生图任务，请重新生成。')
+    }
+    await sleep(pollInterval, signal)
+  }
 }
 
 function buildTaskPath(path: string, taskId: string): string {

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Header, HTTPException, Query, Request
+from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
@@ -17,6 +17,7 @@ class ImageGenerationTaskRequest(BaseModel):
     model: str = "gpt-image-2"
     size: str | None = None
     quality: str = "auto"
+    n: int = Field(default=1, ge=1, le=4)
 
 
 class ResumePollRequest(BaseModel):
@@ -53,10 +54,12 @@ def create_router() -> APIRouter:
 
     @router.get("/api/image-tasks")
     async def list_image_tasks(
+        response: Response,
         ids: str = Query(default=""),
         authorization: str | None = Header(default=None),
     ):
         identity = require_identity(authorization)
+        response.headers["Cache-Control"] = "private, no-store"
         return await run_in_threadpool(image_task_service.list_tasks, identity, _parse_task_ids(ids))
 
     @router.post("/api/image-tasks/generations")
@@ -76,6 +79,7 @@ def create_router() -> APIRouter:
                 model=body.model,
                 size=body.size,
                 quality=body.quality,
+                n=body.n,
                 base_url=resolve_image_base_url(request),
             )
         except ValueError as exc:
@@ -111,6 +115,7 @@ def create_router() -> APIRouter:
                 model=model,
                 size=payload["size"],
                 quality=payload["quality"],
+                n=payload["n"],
                 base_url=resolve_image_base_url(request),
                 images=images,
                 masks=masks,

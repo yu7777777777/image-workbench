@@ -174,6 +174,19 @@ describe('account pool integration', () => {
     expect(fetcher).not.toHaveBeenCalled()
   })
 
+  it('uses the signed-in session for pool image submission and recovery', async () => {
+    const fetcher = vi.fn().mockResolvedValue(Response.json({}))
+    const request = poolFetch(fetcher, 'https://pool.example', () => 'ordinary-user-session')
+    const headers = { Authorization: `Bearer ${POOL_KEY}` }
+    await request('/api/image-tasks/generations', { method: 'POST', headers })
+    await request('/api/image-tasks/edits', { method: 'POST', headers })
+    await request('/api/image-tasks?ids=existing-task', { headers })
+    await expect(request('https://other.example/api/image-tasks?ids=existing-task', { headers })).rejects.toThrow('本站登录凭据')
+    await expect(request('/api/image-tasks/existing-task/resume-poll', { method: 'POST', headers })).rejects.toThrow('本站登录凭据')
+    expect(fetcher.mock.calls.map(([, init]) => new Headers(init.headers).get('Authorization')))
+      .toEqual(Array(3).fill('Bearer ordinary-user-session'))
+  })
+
   it('leaves separately configured provider credentials unchanged', async () => {
     const fetcher = vi.fn().mockResolvedValue(new Response('{}'))
     const request = poolFetch(fetcher, 'https://pool.example', () => 'session-secret')
