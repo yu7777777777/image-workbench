@@ -14,7 +14,7 @@ export function useCreativeCoverThumbnail({ id, has_cover: hasCover, updated_at:
     let objectUrl = ''
     let observer: IntersectionObserver | undefined
     const load = () => {
-      void fetchCreativeCover(id, controller.signal, true).then((image) => {
+      void fetchCreativeCover(id, controller.signal, true, revision).then((image) => {
         if (controller.signal.aborted) return
         objectUrl = URL.createObjectURL(image)
         setSrc(objectUrl)

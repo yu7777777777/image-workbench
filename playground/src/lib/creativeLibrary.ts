@@ -237,8 +237,14 @@ export async function fetchCreative<T>(suffix: string, signal: AbortSignal): Pro
   return response.json()
 }
 
-export async function fetchCreativeCover(id: string, signal: AbortSignal, thumbnail = false): Promise<Blob> {
-  const response = await fetch(`/api/creative/${id}/cover${thumbnail ? '?thumbnail=true' : ''}`, {
+export async function fetchCreativeCover(id: string, signal: AbortSignal, thumbnail = false, revision?: string): Promise<Blob> {
+  const params = new URLSearchParams()
+  if (thumbnail) {
+    params.set('thumbnail', 'true')
+    if (revision) params.set('revision', revision)
+  }
+  const query = params.toString()
+  const response = await fetch(`/api/creative/${id}/cover${query ? `?${query}` : ''}`, {
     signal,
     headers: { Authorization: `Bearer ${POOL_KEY}` },
   })

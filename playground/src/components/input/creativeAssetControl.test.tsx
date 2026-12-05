@@ -65,6 +65,7 @@ beforeEach(() => {
         content: '奶油白色长毛蓝眼布偶猫',
         tags: ['猫咪'],
         has_cover: true,
+        updated_at: '2026-12-05T01:00:00.000Z',
         is_favorite: true,
       },
       {
@@ -113,7 +114,7 @@ describe('CreativeAssetControl', () => {
 
       const [tile, visible] = [...callbacks.entries()][0]
       await act(async () => visible([{ target: tile, isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver))
-      expect(mocks.fetchCreativeCover).toHaveBeenCalledExactlyOnceWith('asset-with-text', expect.any(AbortSignal), true)
+      expect(mocks.fetchCreativeCover).toHaveBeenCalledExactlyOnceWith('asset-with-text', expect.any(AbortSignal), true, '2026-12-05T01:00:00.000Z')
       expect(mocks.fetchCreativeItemImages).not.toHaveBeenCalled()
     } finally {
       vi.unstubAllGlobals()

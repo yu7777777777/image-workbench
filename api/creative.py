@@ -24,6 +24,7 @@ MAX_IMAGE_PIXELS = 40_000_000
 TARGET_STORED_MAX_SIDE = 1280
 TARGET_STORED_BYTES = 1_500_000
 EXAMPLE_THUMBNAIL_MAX_SIDE = 512
+THUMBNAIL_CACHE_SECONDS = 86_400
 MAX_EXAMPLES = 6
 MAX_TAGS = 10
 MAX_TAG_LENGTH = 16
@@ -152,13 +153,20 @@ def _example_thumbnail(data: bytes) -> bytes:
         return output.getvalue()
 
 
-def _image_response(data: bytes, thumbnail: bool) -> Response:
+def _image_response(data: bytes, thumbnail: bool, current_revision: bool) -> Response:
+    headers = {"Cache-Control": "private, no-store"}
     if thumbnail:
         try:
             data = _example_thumbnail(data)
         except (OSError, Image.DecompressionBombError):
             pass  # Preserve the stored response for older records Pillow cannot decode.
-    return Response(data, media_type="image/webp", headers={"Cache-Control": "private, no-store"})
+        else:
+            if current_revision:
+                headers = {
+                    "Cache-Control": f"private, max-age={THUMBNAIL_CACHE_SECONDS}",
+                    "Vary": "Authorization",
+                }
+    return Response(data, media_type="image/webp", headers=headers)
 
 
 def _encode_cover(value: str | None) -> bytes | None:
@@ -441,21 +449,28 @@ def create_router(db_path: Path = DATA_DIR / "creative.db") -> APIRouter:
         return Response(status_code=204)
 
     @router.get("/{item_id}/cover")
-    def read_cover(item_id: UUID, thumbnail: bool = False):
-        with connect() as connection:
-            row = connection.execute("SELECT cover FROM creative_items WHERE id = ?", (str(item_id),)).fetchone()
-        if row is None or row["cover"] is None:
-            raise HTTPException(404, detail={"error": "此条目没有示例图"})
-        return _image_response(row["cover"], thumbnail)
-
-    @router.get("/{item_id}/examples/{example_id}")
-    def read_example(item_id: UUID, example_id: UUID, thumbnail: bool = False):
+    def read_cover(item_id: UUID, thumbnail: bool = False, revision: str = ""):
         with connect() as connection:
             row = connection.execute(
-                "SELECT image FROM creative_examples WHERE item_id = ? AND id = ?", (str(item_id), str(example_id)),
+                "SELECT cover, updated_at FROM creative_items WHERE id = ?",
+                (str(item_id),),
+            ).fetchone()
+        if row is None or row["cover"] is None:
+            raise HTTPException(404, detail={"error": "此条目没有示例图"})
+        return _image_response(row["cover"], thumbnail, bool(revision) and revision == row["updated_at"])
+
+    @router.get("/{item_id}/examples/{example_id}")
+    def read_example(item_id: UUID, example_id: UUID, thumbnail: bool = False, revision: str = ""):
+        with connect() as connection:
+            row = connection.execute(
+                """SELECT creative_examples.image, creative_items.updated_at
+                   FROM creative_examples
+                   JOIN creative_items ON creative_items.id = creative_examples.item_id
+                   WHERE creative_examples.item_id = ? AND creative_examples.id = ?""",
+                (str(item_id), str(example_id)),
             ).fetchone()
         if row is None:
             raise HTTPException(404, detail={"error": "示例图已删除或不存在"})
-        return _image_response(row["image"], thumbnail)
+        return _image_response(row["image"], thumbnail, bool(revision) and revision == row["updated_at"])
 
     return router

@@ -144,7 +144,13 @@ export function CreativeImage({ source, file, className = "", alt, thumbnail = f
     setSrc("");
     if (file) show(file);
     else if (itemId && exampleId) {
-      const path = `/api/creative/${itemId}/examples/${exampleId}${thumbnail ? "?thumbnail=true" : ""}`;
+      const params = new URLSearchParams();
+      if (thumbnail) {
+        params.set("thumbnail", "true");
+        if (revision) params.set("revision", revision);
+      }
+      const query = params.toString();
+      const path = `/api/creative/${itemId}/examples/${exampleId}${query ? `?${query}` : ""}`;
       void request.get<Blob>(path, { responseType: "blob", signal: controller.signal })
         .then(({ data }) => show(data)).catch(() => {});
     }
