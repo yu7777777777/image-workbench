@@ -216,9 +216,9 @@ export interface TaskRecord {
   falEndpoint?: string
   /** fal.ai 任务连接断开后是否等待自动恢复 */
   falRecoverable?: boolean
-  /** 自定义异步服务商任务 ID，用于重启后继续查询结果 */
+  /** 本站或自定义异步服务商任务 ID，用于刷新后继续查询结果 */
   customTaskId?: string
-  /** 自定义异步任务是否等待自动恢复 */
+  /** 异步图片任务是否等待自动恢复 */
   customRecoverable?: boolean
   /** API 返回的实际生效参数，用于标记与请求值不一致的情况 */
   actualParams?: Partial<TaskParams>

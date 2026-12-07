@@ -265,11 +265,13 @@ export function poolFetch(fetcher: typeof fetch, origin: string, getKey: () => s
       : url.pathname.startsWith('/v1/') ||
         (method === 'GET' && (
           /^\/api\/creative(?:\/[0-9a-f-]{36}(?:\/cover|\/examples\/[0-9a-f-]{36})?)?$/.test(url.pathname) ||
-          /^\/api\/knowledge\/(?:search|[0-9a-f]{32}\/preview)$/.test(url.pathname)
+          /^\/api\/knowledge\/(?:search|[0-9a-f]{32}\/preview)$/.test(url.pathname) ||
+          url.pathname === '/api/image-tasks'
         )) ||
         (method === 'POST' && (
           url.pathname === '/api/creative' ||
-          url.pathname === '/api/analytics/me/browser-image-calls'
+          url.pathname === '/api/analytics/me/browser-image-calls' ||
+          /^\/api\/image-tasks\/(?:generations|edits)$/.test(url.pathname)
         )) ||
         (method === 'PUT' && /^\/api\/creative\/[0-9a-f-]{36}\/favorite$/.test(url.pathname))
     if (url.origin !== origin || !allowedPath) {

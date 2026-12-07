@@ -17,6 +17,7 @@ from services.analytics_service import (
 )
 from services.log_service import LOG_TYPE_CALL, log_service
 from services.protocol import openai_v1_image_edit, openai_v1_image_generations
+from services.protocol.conversation import public_image_error_message
 
 TASK_STATUS_QUEUED = "queued"
 TASK_STATUS_RUNNING = "running"
@@ -182,8 +183,10 @@ def _public_task(task: dict[str, Any]) -> dict[str, Any]:
         item["data"] = task.get("data")
     if task.get("usage") is not None:
         item["usage"] = task.get("usage")
+    if task.get("failed_requests"):
+        item["failed_requests"] = task["failed_requests"]
     if task.get("error"):
-        item["error"] = task.get("error")
+        item["error"] = public_image_error_message(task["error"])
     if task.get("progress"):
         item["progress"] = task.get("progress")
     if task.get("duration_ms") is not None:
@@ -234,12 +237,13 @@ class ImageTaskService:
         model: str,
         size: str | None,
         quality: str = "auto",
+        n: int = 1,
         base_url: str = "",
     ) -> dict[str, Any]:
         payload = {
             "prompt": prompt,
             "model": model,
-            "n": 1,
+            "n": n,
             "size": size,
             "quality": quality,
             "response_format": "url",
@@ -256,6 +260,7 @@ class ImageTaskService:
         model: str,
         size: str | None,
         quality: str = "auto",
+        n: int = 1,
         base_url: str = "",
         images: list[tuple[bytes, str, str]] | None = None,
         masks: list[tuple[bytes, str, str]] | None = None,
@@ -268,6 +273,7 @@ class ImageTaskService:
             model=model,
             size=size,
             quality=quality,
+            n=n,
             base_url=base_url,
             images=images,
             masks=masks,
@@ -284,6 +290,7 @@ class ImageTaskService:
         model: str,
         size: str | None,
         quality: str,
+        n: int,
         base_url: str,
         images: list[tuple[bytes, str, str]] | None,
         masks: list[tuple[bytes, str, str]] | None,
@@ -302,7 +309,7 @@ class ImageTaskService:
             "images": images or [],
             "mask": masks or [],
             "model": model,
-            "n": 1,
+            "n": n,
             "size": size,
             "quality": quality,
             "response_format": "url",
@@ -433,7 +440,10 @@ class ImageTaskService:
                 raise error
             usage = result.get("usage")
             duration_ms = int((time.time() - started) * 1000)
-            self._update_task(key, status=TASK_STATUS_SUCCESS, data=data, usage=usage, error="", duration_ms=duration_ms)
+            self._update_task(
+                key, status=TASK_STATUS_SUCCESS, data=data, usage=usage,
+                failed_requests=result.get("failed_requests"), error="", duration_ms=duration_ms,
+            )
             image_count = count_image_outputs(data)
             self._record_analytics(
                 key,
@@ -636,6 +646,9 @@ class ImageTaskService:
                 value = _clean(item.get(field))
                 if value:
                     task[field] = value
+            failed_requests = item.get("failed_requests")
+            if isinstance(failed_requests, list):
+                task["failed_requests"] = failed_requests
             usage = item.get("usage")
             if isinstance(usage, dict):
                 task["usage"] = usage

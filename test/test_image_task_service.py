@@ -107,6 +107,39 @@ class ImageTaskServiceTests(unittest.TestCase):
             self.assertEqual(result["items"][0]["status"], "success")
             self.assertEqual(result["items"][0]["data"][0]["url"], "http://example.test/image.png")
 
+    def test_member_recovers_partial_results_after_service_reload(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            path = Path(tmp_dir) / "image_tasks.json"
+
+            def edit(payload):
+                self.assertEqual(payload["n"], 3)
+                self.assertEqual(payload["response_format"], "url")
+                return {
+                    "data": [{"url": "https://example.test/images/result.png"}],
+                    "failed_requests": [{"index": 2, "message": "failed slot"}],
+                }
+
+            member = {"id": "member-a", "name": "Member A", "role": "user"}
+            service = self.make_service(path, edit)
+            service.submit_edit(
+                member,
+                client_task_id="recoverable-task",
+                prompt="edit this image",
+                model="gpt-image-2",
+                size=None,
+                n=3,
+            )
+            wait_for_task(service, member, "recoverable-task", "success")
+
+            reloaded = self.make_service(path)
+            task = reloaded.list_tasks(member, ["recoverable-task"])["items"][0]
+            self.assertEqual(task["data"], [{"url": "https://example.test/images/result.png"}])
+            self.assertEqual(task["failed_requests"], [{"index": 2, "message": "failed slot"}])
+            self.assertEqual(
+                reloaded.list_tasks(OTHER_OWNER, ["recoverable-task"]),
+                {"items": [], "missing_ids": ["recoverable-task"]},
+            )
+
     def test_startup_marks_unfinished_tasks_as_error(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
             path = Path(tmp_dir) / "image_tasks.json"

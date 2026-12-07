@@ -74,7 +74,7 @@ import { collectAgentRoundOutputImageSlots, extractAgentReferenceIds, getAgentCu
 import { showBrowserNotification } from './lib/browserNotification'
 import { IMAGE_FETCH_CORS_HINT, type ImageAnchorComment, type ImageMarkupStroke } from './lib/imageApiShared'
 import { getFalErrorMessage, getFalQueuedImageResult } from './lib/falAiImageApi'
-import { getCustomQueuedImageResult } from './lib/openaiCompatibleImageApi'
+import { getPoolQueuedImageResult, getCustomQueuedImageResult } from './lib/openaiCompatibleImageApi'
 import { validateMaskMatchesImage } from './lib/canvasImage'
 import { orderInputImagesForMask } from './lib/mask'
 import { getChangedParams, normalizeParamsForSettings } from './lib/paramCompatibility'
@@ -1197,6 +1197,22 @@ function getFalRecoveryProfile(settings: AppSettings, task: TaskRecord) {
   const taskProfile = getTaskApiProfile(settings, task)
   if (taskProfile?.provider === 'fal' && task.apiProvider === 'fal') return taskProfile
   return null
+}
+
+function usesPoolImageTasks(profile: ApiProfile): boolean {
+  return isPoolProfileId(profile.id) && profile.apiMode === 'images'
+}
+
+async function preparePoolImageTask(taskId: string, profile: ApiProfile, signal: AbortSignal) {
+  if (!usesPoolImageTasks(profile)) return undefined
+  signal.throwIfAborted()
+  const task = useStore.getState().tasks.find((item) => item.id === taskId)
+  if (task?.status !== 'running') throw createAgentAbortError()
+  // Commit the ID before submitting so a page reload can recover even when
+  // the POST response never reaches the browser.
+  await updateTaskInStore(taskId, { customTaskId: taskId })
+  signal.throwIfAborted()
+  return taskId
 }
 
 function getCustomRecoveryProfile(settings: AppSettings, task: TaskRecord) {
@@ -2975,8 +2991,11 @@ async function executeAgentRound(
 
       if (latestTask.customTaskId) {
         useStore.getState().setTaskStreamPreview(taskId)
+        const message = usesPoolImageTasks(imageProfile)
+          ? '本站生图结果暂未取回，正在重新连接。'
+          : '与自定义异步任务的连接已断开，之后会继续查询任务结果。'
         updateTaskInStore(taskId, {
-          ...createTaskErrorPatch(latestTask, '与自定义异步任务的连接已断开，之后会继续查询任务结果。', Date.now()),
+          ...createTaskErrorPatch(latestTask, message, Date.now()),
           customRecoverable: true,
         })
         scheduleCustomRecovery(taskId)
@@ -3094,32 +3113,37 @@ async function executeAgentRound(
       if (!useStore.getState().tasks.some((task) => task.id === opts.taskId && task.status === 'running')) {
         throw createAgentAbortError()
       }
-      const result = await runImageTaskRequest(opts.taskId, (taskSignal) => callImageApi({
-        settings: imageRequestSettings,
-        signal: AbortSignal.any([opts.signal, taskSignal]),
-        prompt: replaceImageMentionsForApi(opts.prompt, opts.referenceImageDataUrls.length),
-        params: opts.taskParams,
-        inputImageDataUrls: opts.referenceImageDataUrls,
-        skipCodexCliSizePrompt: true,
-        onPartialImage: opts.onPartialImage
-          ? (partial) => {
-              void opts.onPartialImage?.({ image: partial.image, partialImageIndex: partial.partialImageIndex ?? partial.requestIndex })
-            }
-          : undefined,
-        onFalRequestEnqueued: (request) => {
-          updateTaskInStore(opts.taskId, {
-            falRequestId: request.requestId,
-            falEndpoint: request.endpoint,
-            falRecoverable: false,
-          })
-        },
-        onCustomTaskEnqueued: (request) => {
-          updateTaskInStore(opts.taskId, {
-            customTaskId: request.taskId,
-            customRecoverable: false,
-          })
-        },
-      }))
+      const result = await runImageTaskRequest(opts.taskId, async (taskSignal) => {
+        const signal = AbortSignal.any([opts.signal, taskSignal])
+        const poolTaskId = await preparePoolImageTask(opts.taskId, imageProfile, signal)
+        return callImageApi({
+          settings: imageRequestSettings,
+          signal,
+          poolTaskId,
+          prompt: replaceImageMentionsForApi(opts.prompt, opts.referenceImageDataUrls.length),
+          params: opts.taskParams,
+          inputImageDataUrls: opts.referenceImageDataUrls,
+          skipCodexCliSizePrompt: true,
+          onPartialImage: opts.onPartialImage
+            ? (partial) => {
+                void opts.onPartialImage?.({ image: partial.image, partialImageIndex: partial.partialImageIndex ?? partial.requestIndex })
+              }
+            : undefined,
+          onFalRequestEnqueued: (request) => {
+            updateTaskInStore(opts.taskId, {
+              falRequestId: request.requestId,
+              falEndpoint: request.endpoint,
+              falRecoverable: false,
+            })
+          },
+          onCustomTaskEnqueued: (request) => {
+            updateTaskInStore(opts.taskId, {
+              customTaskId: request.taskId,
+              customRecoverable: false,
+            })
+          },
+        })
+      })
       if (opts.signal.aborted) throw createAgentAbortError()
       const dataUrl = result.images[0]
       return {
@@ -3161,6 +3185,7 @@ async function executeAgentRound(
       })
 
       try {
+        if (usesPoolImageTasks(imageProfile)) await flushAgentConversationsToIndexedDB()
         const result = await callHybridImageApiSingle({
           taskId,
           prompt: item.prompt,
@@ -3230,6 +3255,10 @@ async function executeAgentRound(
           agentBatchItemId: item.id,
         })
         batchExecutionItems.push({ item, batchToolCallId, references, referenceIds, taskParams })
+      }
+
+      if (requestSettings.agentApiConfigMode === 'hybrid' && usesPoolImageTasks(imageProfile)) {
+        await flushAgentConversationsToIndexedDB()
       }
 
       // Fire all batch items concurrently after all cards are visible.
@@ -3782,6 +3811,7 @@ async function executeTask(taskId: string) {
 
   if (
     taskProvider !== 'fal' &&
+    !usesPoolImageTasks(activeProfile) &&
     !isAsyncCustomProviderTask(requestSettings, taskProvider, task.inputImageIds.length > 0) &&
     !usesConcurrentImageRequests(requestSettings, activeProfile, task.params, task.inputImageIds.length > 0)
   ) {
@@ -3816,38 +3846,42 @@ async function executeTask(taskId: string) {
       : task.prompt
 
     if (!useStore.getState().tasks.some((item) => item.id === taskId && item.status === 'running')) return
-    const result = await runImageTaskRequest(taskId, (signal) => callImageApi({
-      settings: requestSettings,
-      signal,
-      prompt: replaceImageMentionsForApi(requestPrompt, inputDataUrls.length),
-      params: task.params,
-      nativeTransparentBackground: task.params.transparent_output && !task.transparentOutput,
-      inputImageDataUrls: inputDataUrls,
-      maskDataUrl,
-      comments: task.comments,
-      markupStrokes: task.markupStrokes,
-      markupOverlays,
-      skipCodexCliSizePrompt: task.sourceMode === 'agent',
-      onFalRequestEnqueued: (request) => {
-        falRequestInfo = request
-        updateTaskInStore(taskId, {
-          falRequestId: request.requestId,
-          falEndpoint: request.endpoint,
-          falRecoverable: false,
-        })
-      },
-      onCustomTaskEnqueued: (request) => {
-        customTaskInfo = request
-        updateTaskInStore(taskId, {
-          customTaskId: request.taskId,
-          customRecoverable: false,
-        })
-      },
-      onPartialImage: (partial) => {
-        useStore.getState().setTaskStreamPreview(taskId, partial.image, partial.requestIndex)
-        void persistTaskStreamPartialImage(taskId, partial.image)
-      },
-    }))
+    const result = await runImageTaskRequest(taskId, async (signal) => {
+      const poolTaskId = await preparePoolImageTask(taskId, activeProfile, signal)
+      return callImageApi({
+        settings: requestSettings,
+        signal,
+        poolTaskId,
+        prompt: replaceImageMentionsForApi(requestPrompt, inputDataUrls.length),
+        params: task.params,
+        nativeTransparentBackground: task.params.transparent_output && !task.transparentOutput,
+        inputImageDataUrls: inputDataUrls,
+        maskDataUrl,
+        comments: task.comments,
+        markupStrokes: task.markupStrokes,
+        markupOverlays,
+        skipCodexCliSizePrompt: task.sourceMode === 'agent',
+        onFalRequestEnqueued: (request) => {
+          falRequestInfo = request
+          updateTaskInStore(taskId, {
+            falRequestId: request.requestId,
+            falEndpoint: request.endpoint,
+            falRecoverable: false,
+          })
+        },
+        onCustomTaskEnqueued: (request) => {
+          customTaskInfo = request
+          updateTaskInStore(taskId, {
+            customTaskId: request.taskId,
+            customRecoverable: false,
+          })
+        },
+        onPartialImage: (partial) => {
+          useStore.getState().setTaskStreamPreview(taskId, partial.image, partial.requestIndex)
+          void persistTaskStreamPartialImage(taskId, partial.image)
+        },
+      })
+    })
 
     const latestBeforeSuccess = useStore.getState().tasks.find((t) => t.id === taskId)
     if (!latestBeforeSuccess || latestBeforeSuccess.status !== 'running') {
@@ -3940,8 +3974,11 @@ async function executeTask(taskId: string) {
       })
       scheduleFalRecovery(taskId)
     } else if (latestCustomTaskInfo && isNetworkRecoverableError(err)) {
+      const message = usesPoolImageTasks(activeProfile)
+        ? '本站生图结果暂未取回，正在重新连接。'
+        : '与自定义异步任务的连接已断开，之后会继续查询任务结果。'
       updateTaskInStore(taskId, {
-        ...createTaskErrorPatch(task, '与自定义异步任务的连接已断开，之后会继续查询任务结果。', Date.now()),
+        ...createTaskErrorPatch(task, message, Date.now()),
         customTaskId: latestCustomTaskInfo.taskId,
         customRecoverable: true,
       })
@@ -3986,7 +4023,7 @@ export function updateTaskInStore(taskId: string, patch: Partial<TaskRecord>) {
   const task = updated.find((t) => t.id === taskId)
   setTasks(updated)
   maybeOpenSupportPrompt(tasks, updated, taskId)
-  if (task) putTask(task)
+  if (task) return putTask(task)
 }
 
 export function createFavoriteCollection(name: string) {
@@ -4614,7 +4651,7 @@ export async function clearData(options: ClearOptions = { clearConfig: true, cle
   showToast('所选数据已清空', 'success')
 }
 
-async function completeRecoveredCustomTask(task: TaskRecord, result: Awaited<ReturnType<typeof getCustomQueuedImageResult>>) {
+async function completeRecoveredCustomTask(task: TaskRecord, result: Awaited<ReturnType<typeof getCustomQueuedImageResult>>, poolTask = false) {
   const latest = useStore.getState().tasks.find((item) => item.id === task.id)
   if (!latest || latest.status === 'done' || latest.error === AGENT_STOPPED_MESSAGE) return
   if (latest.status !== 'running' && !latest.customRecoverable) return
@@ -4632,12 +4669,15 @@ async function completeRecoveredCustomTask(task: TaskRecord, result: Awaited<Ret
     transparentOriginalImages: transparentOriginalImageIds,
     actualParams: firstActualParams(actualParamsList),
     actualParamsByImage: mapActualParamsByImage(outputIds, actualParamsList),
-    revisedPromptByImage: undefined,
+    revisedPromptByImage: poolTask ? mapRevisedPromptsByImage(outputIds, result.revisedPrompts) : undefined,
+    outputErrors: poolTask ? result.failedRequests : undefined,
+    rawImageUrls: poolTask ? result.rawImageUrls : undefined,
     ...createTaskDonePatch(task, Date.now()),
     customRecoverable: false,
   })
-  useStore.getState().showToast(`自定义异步任务已恢复，共 ${outputIds.length} 张图片`, 'success')
-  if (!isAgentTask(task)) showTaskCompletionNotification('图像生成完成', `自定义异步任务已恢复，共 ${outputIds.length} 张图片。`)
+  const message = `${poolTask ? '已取回本站生图结果' : '自定义异步任务已恢复'}，共 ${outputIds.length} 张图片`
+  useStore.getState().showToast(message, 'success')
+  if (!isAgentTask(task)) showTaskCompletionNotification('图像生成完成', `${message}。`)
   else void continueRecoveredAgentRound(task.id)
 }
 
@@ -4646,19 +4686,23 @@ async function recoverCustomTask(taskId: string) {
   const task = tasks.find((item) => item.id === taskId)
   if (!task || !task.customTaskId || (task.status !== 'running' && !task.customRecoverable)) return
 
+  const taskProfile = getTaskApiProfile(settings, task)
+  const poolProfile = taskProfile && usesPoolImageTasks(taskProfile) ? taskProfile : null
   const profile = getCustomRecoveryProfile(settings, task)
   const customProvider = profile ? getCustomProviderDefinition(settings, profile.provider) : null
-  if (!profile || !customProvider?.poll) {
+  if (!poolProfile && !(profile && customProvider?.poll)) {
     scheduleCustomRecovery(taskId)
     return
   }
 
   try {
-    const result = await runImageTaskRequest(taskId, (signal) =>
-      getCustomQueuedImageResult(profile, customProvider, task.customTaskId!, task.params, signal),
+    const serverTaskId = task.customTaskId
+    const result = await runImageTaskRequest(taskId, (signal) => poolProfile
+      ? getPoolQueuedImageResult(poolProfile, serverTaskId, task.params, signal)
+      : getCustomQueuedImageResult(profile!, customProvider!, serverTaskId, task.params, signal),
     )
     clearCustomRecoveryTimer(taskId)
-    await completeRecoveredCustomTask(task, result)
+    await completeRecoveredCustomTask(task, result, Boolean(poolProfile))
   } catch (err) {
     clearCustomRecoveryTimer(taskId)
     if (!useStore.getState().tasks.some((item) => item.id === taskId && (item.status === 'running' || item.customRecoverable))) return
