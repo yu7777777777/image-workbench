@@ -1,0 +1,12 @@
+# Experimental overlay, not part of the default app. Mount a restricted project
+# key from an operator-protected file outside the source/build context.
+services:
+  app:
+    environment:
+      WORKBENCH_OFFICIAL_IMAGE_DEMO: "true"
+    secrets:
+      - workbench_official_openai_key
+
+secrets:
+  workbench_official_openai_key:
+    file: "${WORKBENCH_OFFICIAL_KEY_FILE:?Set only the full path of the private key file, not its contents}"
