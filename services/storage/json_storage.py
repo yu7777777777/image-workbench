@@ -1,14 +1,26 @@
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 from pathlib import Path
 from typing import Any
 
 from services.storage.base import StorageBackend
 
 
+class JSONStorageReadError(RuntimeError):
+    """The storage file exists but cannot be safely loaded."""
+
+
 class JSONStorageBackend(StorageBackend):
-    """本地 JSON 文件存储后端"""
+    """Local JSON store. Keep its parent directory private and writable.
+
+    Temporary files are private on POSIX; Windows access follows directory ACLs.
+    Same-directory replacement provides atomic visibility on supporting filesystems,
+    not a power-loss durability or concurrent read/modify/write guarantee.
+    Storage-file symlinks are rejected; use the intended file path directly.
+    """
 
     def __init__(self, file_path: Path, auth_keys_path: Path | None = None, auth_sessions_path: Path | None = None):
         self.file_path = file_path
@@ -19,90 +31,92 @@ class JSONStorageBackend(StorageBackend):
         self.auth_sessions_path.parent.mkdir(parents=True, exist_ok=True)
 
     @staticmethod
-    def _load_json_list(file_path: Path) -> list[dict[str, Any]]:
-        if not file_path.exists():
-            return []
+    def _read_items(file_path: Path, *, wrapped: bool) -> list[dict[str, Any]] | None:
         try:
-            data = json.loads(file_path.read_text(encoding="utf-8"))
-            return data if isinstance(data, list) else []
-        except (json.JSONDecodeError, Exception):
-            return []
+            if file_path.is_symlink():
+                raise JSONStorageReadError(f"Symbolic links are not supported for {file_path.name}")
+            raw = file_path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        except UnicodeError:
+            raise JSONStorageReadError(f"Invalid UTF-8 in {file_path.name}") from None
+        except OSError as exc:
+            raise JSONStorageReadError(
+                f"Cannot read {file_path.name} (errno {exc.errno})"
+            ) from None
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise JSONStorageReadError(
+                f"Invalid JSON in {file_path.name} at line {exc.lineno}, column {exc.colno}"
+            ) from None
+        if wrapped and isinstance(data, dict):
+            data = data.get("items")
+        if not isinstance(data, list) or any(not isinstance(record, dict) for record in data):
+            raise JSONStorageReadError(f"Expected a list of records in {file_path.name}")
+        return data
 
-    @staticmethod
-    def _save_json_list(file_path: Path, items: list[dict[str, Any]]) -> None:
+    def _write_items(
+        self, file_path: Path, items: list[dict[str, Any]], *, wrapped: bool
+    ) -> None:
+        # Never replace a damaged/unreadable store with an empty fallback from a caller.
+        self._read_items(file_path, wrapped=wrapped)
+        if not isinstance(items, list) or any(not isinstance(record, dict) for record in items):
+            raise ValueError("Expected a list of storage records")
+        content = json.dumps({"items": items} if wrapped else items, ensure_ascii=False, indent=2) + "\n"
         file_path.parent.mkdir(parents=True, exist_ok=True)
-        file_path.write_text(
-            json.dumps(items, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
+        temp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", newline="\n", dir=file_path.parent,
+                prefix=f".{file_path.name}.", suffix=".tmp", delete=False,
+            ) as temp:
+                temp_path = Path(temp.name)
+                temp.write(content)
+                temp.flush()
+                os.fsync(temp.fileno())
+            os.replace(temp_path, file_path)
+        finally:
+            if temp_path is not None:
+                temp_path.unlink(missing_ok=True)
 
     def load_accounts(self) -> list[dict[str, Any]]:
-        """从 JSON 文件加载账号数据"""
-        return self._load_json_list(self.file_path)
+        return self._read_items(self.file_path, wrapped=False) or []
 
     def save_accounts(self, accounts: list[dict[str, Any]]) -> None:
-        """保存账号数据到 JSON 文件"""
-        self._save_json_list(self.file_path, accounts)
+        self._write_items(self.file_path, accounts, wrapped=False)
 
     def load_auth_keys(self) -> list[dict[str, Any]]:
-        """从 JSON 文件加载鉴权密钥数据"""
-        if not self.auth_keys_path.exists():
-            return []
-        try:
-            data = json.loads(self.auth_keys_path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, Exception):
-            return []
-        if isinstance(data, dict):
-            data = data.get("items")
-        return data if isinstance(data, list) else []
+        return self._read_items(self.auth_keys_path, wrapped=True) or []
 
     def save_auth_keys(self, auth_keys: list[dict[str, Any]]) -> None:
-        """保存鉴权密钥数据到 JSON 文件"""
-        self.auth_keys_path.parent.mkdir(parents=True, exist_ok=True)
-        self.auth_keys_path.write_text(
-            json.dumps({"items": auth_keys}, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
+        self._write_items(self.auth_keys_path, auth_keys, wrapped=True)
 
     def load_auth_sessions(self) -> list[dict[str, Any]]:
-        """从 JSON 文件加载网页登录会话数据"""
-        if not self.auth_sessions_path.exists():
-            return []
-        try:
-            data = json.loads(self.auth_sessions_path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, Exception):
-            return []
-        if isinstance(data, dict):
-            data = data.get("items")
-        return data if isinstance(data, list) else []
+        return self._read_items(self.auth_sessions_path, wrapped=True) or []
 
     def save_auth_sessions(self, sessions: list[dict[str, Any]]) -> None:
-        """保存网页登录会话数据到 JSON 文件"""
-        self.auth_sessions_path.parent.mkdir(parents=True, exist_ok=True)
-        self.auth_sessions_path.write_text(
-            json.dumps({"items": sessions}, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
+        self._write_items(self.auth_sessions_path, sessions, wrapped=True)
 
     def health_check(self) -> dict[str, Any]:
-        """健康检查"""
+        """Check that all initialized JSON stores can actually be read."""
         try:
-            # 检查文件是否可读写
-            if self.file_path.exists():
-                self.file_path.read_text(encoding="utf-8")
+            accounts = self._read_items(self.file_path, wrapped=False)
+            auth_keys = self._read_items(self.auth_keys_path, wrapped=True)
+            self._read_items(self.auth_sessions_path, wrapped=True)
             return {
                 "status": "healthy",
                 "backend": "json",
-                "file_exists": self.file_path.exists(),
+                "file_exists": accounts is not None,
                 "file_path": str(self.file_path),
-                "auth_keys_file_exists": self.auth_keys_path.exists(),
+                "auth_keys_file_exists": auth_keys is not None,
                 "auth_keys_file_path": str(self.auth_keys_path),
             }
-        except Exception as e:
+        except JSONStorageReadError as exc:
             return {
                 "status": "unhealthy",
                 "backend": "json",
-                "error": str(e),
+                "error": str(exc),
             }
 
     def get_backend_info(self) -> dict[str, Any]:
