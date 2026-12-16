@@ -52,6 +52,10 @@ export function clearAvailableImageModelsCache() {
 
 export async function fetchAvailableImageModelsResult(apiKey?: string, baseUrl = '', apiProxy = false): Promise<AvailableImageModelsResult> {
   const fallback = isPoolBuild ? [] : DEFAULT_IMAGE_MODELS
+  // The source image should not query a provider catalog before the user configures a key.
+  if (import.meta.env.VITE_WORKBENCH_STANDALONE === 'true' && !apiKey?.trim()) {
+    return { ok: false, models: fallback }
+  }
   try {
     const { url, authKey, cacheKey } = resolveModelsEndpoint(apiKey, baseUrl, apiProxy)
     const res = await fetch(url, {
