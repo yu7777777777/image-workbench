@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from api import accounts, ai, analytics, creative, image_tasks, knowledge, shared_image_proxy, system
+from api import accounts, ai, analytics, creative, image_tasks, knowledge, official_images, shared_image_proxy, system
 from api.errors import install_exception_handlers
 from api.support import resolve_web_asset, start_limited_account_watcher
 from services.analytics_service import analytics_service
@@ -147,6 +147,7 @@ def create_app() -> FastAPI:
     app.include_router(analytics.create_router())
     app.include_router(knowledge.create_router())
     app.include_router(image_tasks.create_router())
+    app.include_router(official_images.create_router())
     app.include_router(shared_image_proxy.create_router())
     app.include_router(system.create_router(app_version))
 

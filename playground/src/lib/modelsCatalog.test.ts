@@ -18,8 +18,19 @@ describe('modelsCatalog cache and failure handling', () => {
   })
 
   afterEach(() => {
+    vi.unstubAllEnvs()
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
+  })
+
+  it('does not fetch a catalog before a standalone provider key is configured', async () => {
+    vi.stubEnv('VITE_WORKBENCH_STANDALONE', 'true')
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    expect((await fetchAvailableImageModelsResult()).ok).toBe(false)
+    expect((await fetchAvailableImageModelsResult('  ')).ok).toBe(false)
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it('caches successful image models and keeps cache on transient failure', async () => {

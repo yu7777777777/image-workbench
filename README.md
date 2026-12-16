@@ -28,20 +28,32 @@ Web 面板内置三种工作模式，覆盖不同的生图与编辑场景：
 
 ## 快速开始
 
-### Docker 运行
+### Docker（从当前检出的源码构建）
+
+需要近期版本的 Docker Compose v2（配置已用 v2.40.3 验证）。先将 `REVIEWED_COMMIT` 设为已审阅且包含此构建入口的标签或提交，再运行：
 
 ```bash
 git clone https://github.com/yu7777777777/image-workbench.git
 cd image-workbench
-cp config.example.json config.json   # 编辑 config.json 设置 auth-key
-docker compose up -d
+# 检出包含 Dockerfile.source 的已审阅版本（REVIEWED_COMMIT 为预先选定的提交或标签）。
+git checkout --detach "${REVIEWED_COMMIT:?请先设置已审阅的提交}" &&
+  test -f Dockerfile.source &&
+  { if [ ! -e config.json ] && [ ! -L config.json ]; then cp -n config.example.json config.json; fi; }
 ```
 
-- Web 面板：`http://localhost:3000`
-- API 地址：`http://localhost:3000/v1`
-- 数据目录：`./data`
+确认以上命令成功后，检查现有 `config.json`，首次安装时设置自己的随机 `auth-key`；不要覆盖已有配置和数据。再启动：
 
-`auth-key` 也可以在 `docker-compose.yml` 中通过 `CHATGPT2API_AUTH_KEY` 环境变量覆盖。
+```bash
+test -f Dockerfile.source && docker compose config --quiet && docker compose up -d --build
+```
+
+- 面板：`http://127.0.0.1:3000`，API：`http://127.0.0.1:3000/v1`。
+- 默认只监听本机回环地址；不会拉取上游应用的 `:latest` 镜像。
+- `Dockerfile.source` 使用固定摘要的构建基础镜像和锁定的 Python、前端依赖。需要访问相应的镜像仓库和锁文件指定的包源。
+- 配置与数据仍位于 `./config.json`、`./data`。升级前先备份；首次切换前确认旧容器已释放端口 3000。
+- 此源码镜像不启用后台账号巡检、内嵌账号池或代理构建开关。面板的画廊、Agent 和画布入口打开同源独立工作台，不向工作台传递或导入网站登录凭据。独立工作台保留本地查看与编辑；不承诺原嵌入版的共享模型、服务商设置或创意条目直传等功能。可选的本机管理员官方生图试验见 [演示说明](OFFICIAL-IMAGE-DEMO.md)，默认关闭。
+- 独立工作台沿用浏览器本地存储；共享电脑请使用不同的浏览器配置文件。源码部署不等于离线运行，首次启动的分词器和用户主动配置的外部服务仍可能需要网络。
+- 原有 `Dockerfile`、`docker-compose.local.yml` 和以下替代配置仍是单独的既有路径，不是上述从源码构建的入口。
 
 ### WARP / FlareSolverr 稳定代理部署
 

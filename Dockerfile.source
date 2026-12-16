@@ -1,0 +1,45 @@
+# Fresh build from this checkout; unlike Dockerfile, no application base image is inherited.
+FROM oven/bun:1.3.5@sha256:e90cdbaf9ccdb3d4bd693aa335c3310a6004286a880f62f79b18f9b1312a8ec3 AS bun-tool
+FROM ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 AS uv-tool
+
+FROM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS frontend
+COPY --from=bun-tool /usr/local/bin/bun /usr/local/bin/bun
+ENV NEXT_TELEMETRY_DISABLED=1
+WORKDIR /app/web
+COPY web/package.json web/bun.lock ./
+RUN bun install --frozen-lockfile --ignore-scripts
+COPY VERSION CHANGELOG.md RELEASE-NOTES.md /app/
+COPY web ./
+RUN NEXT_PUBLIC_WORKBENCH_STANDALONE=true bun run build && bun run tsc --noEmit --incremental false
+
+WORKDIR /app/playground
+COPY playground/package.json playground/bun.lock ./
+RUN bun install --frozen-lockfile --ignore-scripts
+COPY playground ./
+RUN VITE_WORKBENCH_STANDALONE=true VITE_ACCOUNT_POOL=false VITE_API_PROXY_AVAILABLE=false bun run build
+
+FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3 AS python-dependencies
+COPY --from=uv-tool /uv /usr/local/bin/uv
+ENV UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy
+WORKDIR /app
+COPY pyproject.toml uv.lock ./
+RUN uv sync --locked --no-dev --no-install-project
+
+FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
+WORKDIR /app
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+COPY --from=python-dependencies /app/.venv /app/.venv
+COPY main.py VERSION CHANGELOG.md RELEASE-NOTES.md LICENSE ./
+COPY playground/LICENSE ./licenses/playground-LICENSE
+COPY api ./api
+COPY services ./services
+COPY utils ./utils
+COPY --from=frontend /app/web/out ./web_dist
+COPY --from=frontend /app/playground/dist ./playground_dist
+# Encrypted backup/restore uses the openssl executable. Check the staged entrypoint and assets too.
+RUN command -v openssl >/dev/null \
+    && test -x /app/.venv/bin/uvicorn \
+    && test -s /app/web_dist/index.html \
+    && test -s /app/playground_dist/index.html
+EXPOSE 8000
+CMD ["/app/.venv/bin/uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers", "--no-access-log"]

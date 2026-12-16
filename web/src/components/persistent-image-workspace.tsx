@@ -259,6 +259,8 @@ function PersistentImageWorkspaceInner() {
 }
 
 export function PersistentImageWorkspace() {
+  // The source image provides the top-level workbench without a Web session bridge.
+  if (process.env.NEXT_PUBLIC_WORKBENCH_STANDALONE === "true") return null;
   return (
     <Suspense fallback={null}>
       <PersistentImageWorkspaceInner />
