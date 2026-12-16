@@ -29,7 +29,7 @@ jobs:
           python-version: "3.13"
 
       - name: Build release payload
-        run: python scripts/deploy/build_release.py --allow-failing-tests
+        run: python scripts/deploy/build_release.py
         env:
           DEPLOY_BUN: bun
 
