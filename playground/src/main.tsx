@@ -34,13 +34,18 @@ if ('serviceWorker' in navigator) {
   }
 }
 
-// 等待账号池会话握手拿到 owner 后再加载 store/App，确保 Zustand persist 读取当前用户的隔离存储键。
-const start = isPoolBuild ? connectAccountPool() : getStoredAuthKey().then((key) => {
+// Configure the workbench before loading the store/App, which reads the owner-scoped key.
+async function initializeWorkbenchAuth() {
+  // The source image's standalone workbench uses explicit provider configuration.
+  // Do not import the site's Web session or start the embedded account-pool bridge.
+  if (import.meta.env.VITE_WORKBENCH_STANDALONE === 'true') return
+  if (isPoolBuild) return connectAccountPool()
+  const key = await getStoredAuthKey()
   if (!key) return
   setSharedProfilesAuth({ kind: 'bearer', token: key })
   window.fetch = poolFetch(window.fetch.bind(window), window.location.origin, () => key)
-})
-void start.then(async () => {
+}
+void initializeWorkbenchAuth().then(async () => {
   startWorkbenchTabHeartbeat()
   const { default: App } = await import('./App')
   createRoot(document.getElementById('root')!).render(
