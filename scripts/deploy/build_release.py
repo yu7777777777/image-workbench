@@ -72,6 +72,8 @@ def build_web(cfg: dict, skip: bool) -> Path:
     env = dict(os.environ)
     env["NEXT_PUBLIC_APP_VERSION"] = version
     run_command([bun, "run", "build"], cwd=ROOT / "web", desc="web 构建（NEXT_PUBLIC_APP_VERSION 已注入）", env=env)
+    # Next static builds currently skip type validation; check the generated types here.
+    run_command([bun, "run", "tsc", "--noEmit", "--incremental", "false"], cwd=ROOT / "web", desc="web TypeScript 检查", env=env)
     assert out.is_dir(), "web 构建后未找到 out/"
     return out
 

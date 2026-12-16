@@ -55,7 +55,7 @@ python scripts/deploy/deploy.py all --yes      # 一条龙（破坏性阶段跳�
 
 ## 已知事项
 
-- vitest 门：playground 现有 19 个历史遗留失败用例（已 stash 甄别，非新引入）；
-  已甄别后可用 `--allow-failing-tests` 通过构建门，根治请另行处理。
+- GitHub 的 PR 构建和标签发布均以 Vitest 通过为前提；仅本地手工排查保留 `--allow-failing-tests`。
+- 完整构建会在 Next 静态导出后检查 Web 的 TypeScript（包括生成类型）；已有构建可在 `web/` 运行 `bun run tsc --noEmit --incremental false`。
 - Dockerfile 白名单当前缺 23 个跟踪 .py（守护脚本会列出）——只影响"从零构建镜像"路径，
   日常部署的全量 payload 不受影响；补齐前不要用 `docker build -f Dockerfile` 从零构建。
